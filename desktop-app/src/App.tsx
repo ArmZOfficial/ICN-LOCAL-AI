@@ -1,0 +1,292 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as api from './api';
+import type { ApiMessage, Model, Part, User } from './api';
+import {
+  clearSession, loadChats, loadSession, loadSettings, saveChats, saveSession, uid,
+  type Chat, type ChatMsg, type Settings,
+} from './store';
+import { Login } from './Login';
+import { Composer, type Attachments } from './Composer';
+import { AssistantMessage, UserMessage } from './Message';
+import { Brand, Orb } from './Orb';
+import { Admin } from './Admin';
+import { Gear, Logout, Plus, Search } from './icons';
+
+export default function App() {
+  const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [user, setUser] = useState<User | null>(loadSession);
+  if (!user) {
+    return <Login settings={settings} onSettings={setSettings} onLogin={(u, remember) => { saveSession(u, remember); setUser(u); }} />;
+  }
+  return <Workspace key={user.id} settings={settings} user={user} onLogout={() => { clearSession(); setUser(null); }} />;
+}
+
+const SUGGESTIONS = [
+  'สรุปแพ็กเกจของบริษัทให้หน่อย',
+  'ขั้นตอนการลางานทำยังไง',
+  'ช่วยร่างข้อความตอบลูกค้า',
+  'อ่านเอกสารที่แนบแล้วสรุปให้',
+];
+const HISTORY_LIMIT = 10; // ส่งประวัติย้อนหลังไม่เกิน 10 ข้อความ (เครื่อง RAM 8 GB)
+const IMAGE_PROMPT = 'อธิบายทุกอย่างที่เห็นในรูปนี้อย่างละเอียด รวมถึงข้อความ ตัวเลข ตาราง และโลโก้ ให้ครบถ้วนและตรงตามรูป';
+
+/** ตัวอักษรแรกของชื่อ (ไม่ตัดสระ/วรรณยุกต์ไทยครึ่งตัว) */
+function initial(name: string) {
+  const seg = new Intl.Segmenter('th', { granularity: 'grapheme' });
+  return [...seg.segment(name.trim())][0]?.segment ?? '?';
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? 'สวัสดีตอนเช้า' : h < 17 ? 'สวัสดีตอนบ่าย' : 'สวัสดีตอนเย็น';
+}
+
+function Workspace({ settings, user, onLogout }: { settings: Settings; user: User; onLogout: () => void }) {
+  const base = settings.server;
+  const [models, setModels] = useState<Model[]>([]);
+  const [modelId, setModelId] = useState(() => localStorage.getItem('icn.model') || '');
+  const [auto, setAuto] = useState(() => localStorage.getItem('icn.auto') !== '0');
+  const [temp, setTemp] = useState(false);
+  const [chats, setChats] = useState<Chat[]>(() => loadChats(user.id));
+  const [currentId, setCurrentId] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [online, setOnline] = useState(true);
+  const [q, setQ] = useState('');
+  const [view, setView] = useState<'chat' | 'admin'>('chat');
+  const isAdmin = user.role === 'admin';
+  const [err, setErr] = useState('');
+  const [prefill, setPrefill] = useState<{ text: string; n: number }>();
+  const abort = useRef<AbortController | null>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+
+  const current = chats.find((c) => c.id === currentId) ?? null;
+
+  // โหลดรายชื่อผู้ช่วย — token หมดอายุ (401) ให้กลับไปหน้า login
+  useEffect(() => {
+    api.listModels(base, user.token).then((ms) => {
+      setModels(ms);
+      setModelId((id) => (ms.some((m) => m.id === id) ? id : ms[0]?.id ?? ''));
+    }).catch((e: api.ApiError) => { if (e.status === 401) onLogout(); else setErr(e.message); });
+  }, [base, user.token]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const t = setInterval(() => api.ping(base).then(setOnline), 30_000);
+    return () => clearInterval(t);
+  }, [base]);
+
+  useEffect(() => { if (modelId) localStorage.setItem('icn.model', modelId); }, [modelId]);
+  useEffect(() => { localStorage.setItem('icn.auto', auto ? '1' : '0'); }, [auto]);
+  useEffect(() => { if (!busy) saveChats(user.id, chats.filter((c) => !c.temp)); }, [chats, busy, user.id]);
+
+  // เลื่อนลงล่างสุดเมื่อมีข้อความใหม่ (ถ้าผู้ใช้ไม่ได้เลื่อนขึ้นไปอ่านข้างบน)
+  useEffect(() => {
+    const el = scroller.current; if (!el) return;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
+  }, [current?.messages]);
+
+  const patchMsg = (chatId: string, msgId: string, f: (m: ChatMsg) => ChatMsg) =>
+    setChats((cs) => cs.map((c) => (c.id !== chatId ? c : { ...c, messages: c.messages.map((m) => (m.id === msgId ? f(m) : m)) })));
+
+  function newChat() { abort.current?.abort(); setCurrentId(null); setTemp(false); setView('chat'); }
+
+  async function send(text: string, att: Attachments) {
+    if (!models.length) { setErr('ยังไม่มีผู้ช่วยให้เลือก — เช็คการเชื่อมต่อเซิร์ฟเวอร์'); return; }
+    setErr('');
+    let chat = current;
+    if (!chat) {
+      const title = (text || att.files[0]?.name || 'รูปภาพ').slice(0, 48);
+      chat = { id: uid(), title, updated: Date.now(), temp, messages: [] };
+      const c = chat;
+      setChats((cs) => [c, ...cs]);
+      setCurrentId(c.id);
+    }
+    const userMsg: ChatMsg = { id: uid(), role: 'user', text, images: att.images, files: att.files.map((f) => ({ id: '', name: f.name })) };
+    const convo = [...chat.messages, userMsg];
+    const chatId = chat.id;
+    setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, updated: Date.now(), messages: convo } : c)));
+
+    // อัปโหลดไฟล์ก่อน (Open WebUI ดึงข้อความจาก PDF / Word / Excel ให้เอง)
+    if (att.files.length) {
+      try {
+        const up = await Promise.all(att.files.map((f) => api.uploadFile(base, user.token, f)));
+        userMsg.files = up.map((u, i) => ({ id: u.id, name: att.files[i].name }));
+        patchMsg(chatId, userMsg.id, (m) => ({ ...m, files: userMsg.files }));
+      } catch (e) {
+        setErr('อัปโหลดไฟล์ไม่สำเร็จ: ' + (e as Error).message);
+        return;
+      }
+    }
+    await answer(chatId, convo);
+  }
+
+  /** เลือกผู้ช่วยตามโหมด แล้วส่งคำถาม (แนบรูป + โหมดอัตโนมัติ = ให้ตัวอ่านรูปอธิบายก่อน แล้วให้ตัวภาษาไทยตอบ) */
+  async function answer(chatId: string, convo: ChatMsg[]) {
+    const last = convo[convo.length - 1];
+    const picked = models.find((m) => m.id === modelId) ?? models[0];
+    const visionModel = picked.vision ? picked : models.find((m) => m.vision);
+    const textModel = picked.vision ? (models.find((m) => !m.vision) ?? picked) : picked;
+    const hasImg = !!last.images?.length;
+    const twoStep = auto && hasImg && !!visionModel && visionModel.id !== textModel.id;
+    const target = hasImg && !twoStep ? (visionModel ?? picked) : auto ? textModel : picked;
+
+    const steps: string[] = [];
+    if (last.files?.length) steps.push(`อ่านไฟล์ ${last.files.map((f) => f.name).join(', ')}`);
+    if (twoStep) steps.push(`ให้ ${visionModel!.name} อ่านรูปที่แนบ`);
+    if (steps.length) steps.push(`เรียบเรียงคำตอบด้วย ${target.name}`);
+
+    const ai: ChatMsg = { id: uid(), role: 'assistant', text: '', model: target.id, modelName: target.name, steps: twoStep ? steps.slice(0, -1) : steps };
+    setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, messages: [...convo, ai] } : c)));
+    setBusy(true);
+    const ctrl = new AbortController();
+    abort.current = ctrl;
+
+    try {
+      let question = last.text || 'ช่วยอธิบายสิ่งที่แนบมา';
+      let images = hasImg ? last.images! : [];
+      if (twoStep) {
+        let desc = '';
+        await api.streamChat(base, user.token, {
+          model: visionModel!.id,
+          messages: [{ role: 'user', content: [{ type: 'text', text: IMAGE_PROMPT }, ...images.map((url) => ({ type: 'image_url' as const, image_url: { url } }))] }],
+        }, { onDelta: (t) => { desc += t; } }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        question = `${question}\n\n[รายละเอียดจากรูปที่แนบ]\n${desc}`;
+        images = [];
+        patchMsg(chatId, ai.id, (m) => ({ ...m, steps }));
+      }
+
+      const history: ApiMessage[] = convo.slice(-HISTORY_LIMIT, -1).filter((m) => m.text && !m.error)
+        .map((m) => ({ role: m.role, content: m.text }));
+      const content: string | Part[] = images.length
+        ? [{ type: 'text', text: question }, ...images.map((url) => ({ type: 'image_url' as const, image_url: { url } }))]
+        : question;
+      const fileIds = [...new Set(convo.flatMap((m) => m.files?.map((f) => f.id) ?? []).filter(Boolean))];
+
+      await api.streamChat(base, user.token, {
+        model: target.id,
+        messages: [...history, { role: 'user', content }],
+        ...(fileIds.length ? { files: fileIds.map((id) => ({ type: 'file' as const, id })) } : {}),
+      }, {
+        onDelta: (t) => patchMsg(chatId, ai.id, (m) => ({ ...m, text: m.text + t })),
+        onSources: (s) => patchMsg(chatId, ai.id, (m) => ({ ...m, sources: s })),
+      }, ctrl.signal);
+    } catch (e) {
+      if (!ctrl.signal.aborted) patchMsg(chatId, ai.id, (m) => ({ ...m, error: (e as Error).message }));
+    } finally {
+      if (abort.current === ctrl) abort.current = null;
+      setBusy(false);
+    }
+  }
+
+  function retry(chatId: string, msgId: string) {
+    const c = chats.find((x) => x.id === chatId); if (!c || busy) return;
+    const i = c.messages.findIndex((m) => m.id === msgId);
+    if (i < 1) return;
+    answer(chatId, c.messages.slice(0, i));
+  }
+
+  async function report(chatId: string, msg: ChatMsg) {
+    const c = chats.find((x) => x.id === chatId); if (!c) return;
+    const i = c.messages.findIndex((m) => m.id === msg.id);
+    const question = c.messages[i - 1]?.text ?? '';
+    try {
+      await api.sendFeedback(base, user.token, { modelId: msg.model ?? '', chatId, messageId: msg.id, question, answer: msg.text });
+      patchMsg(chatId, msg.id, (m) => ({ ...m, reported: true }));
+    } catch (e) {
+      setErr('ส่งให้ผู้ดูแลไม่สำเร็จ: ' + (e as Error).message);
+    }
+  }
+
+  const list = useMemo(() => {
+    const f = chats.filter((c) => c.title.toLowerCase().includes(q.toLowerCase()));
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    return { today: f.filter((c) => c.updated >= today.getTime()), older: f.filter((c) => c.updated < today.getTime()) };
+  }, [chats, q]);
+
+  const firstName = user.name.split(' ')[0];
+  const roleLabel = user.role === 'admin' ? 'ผู้ดูแลระบบ' : 'พนักงาน';
+  const host = base ? base.replace(/^https?:\/\//, '').replace(/:\d+$/, '') : 'ทดสอบ (mock)';
+
+  const composer = (compact: boolean) => (
+    <Composer models={models} modelId={modelId} onModel={setModelId} auto={auto} onAuto={setAuto}
+      temp={current ? !!current.temp : temp} onTemp={(v) => { if (!current) setTemp(v); }}
+      busy={busy} onSend={send} onStop={() => abort.current?.abort()} compact={compact} prefill={compact ? undefined : prefill} />
+  );
+
+  return (
+    <div className="frame">
+      <div className="window app">
+        <nav className="sidebar" aria-label="ประวัติแชต">
+          <Brand />
+          <button className="new-chat" onClick={newChat}><Plus size={16} />แชตใหม่</button>
+          {isAdmin && (
+            <button className={'admin-link' + (view === 'admin' ? ' on' : '')} onClick={() => setView('admin')} aria-current={view === 'admin' ? 'page' : undefined}>
+              <Gear size={16} /><span className="grow">หลังบ้าน</span><span className="tag">ผู้ดูแล</span>
+            </button>
+          )}
+          <div className="search">
+            <Search size={14} />
+            <input aria-label="ค้นหาแชต" placeholder="ค้นหาแชต..." value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div className="history">
+            {(['today', 'older'] as const).map((k) => list[k].length > 0 && (
+              <div key={k}>
+                <div className="hist-label">{k === 'today' ? 'วันนี้' : 'ก่อนหน้า'}</div>
+                {list[k].map((c) => (
+                  <button key={c.id} className={'hist' + (c.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(c.id); setView('chat'); }} title={c.title}>
+                    {c.title}{c.temp && <span className="temp-tag">ชั่วคราว</span>}
+                  </button>
+                ))}
+              </div>
+            ))}
+            {chats.length === 0 && <p className="muted small pad">ยังไม่มีประวัติแชต</p>}
+          </div>
+          <div className="server-status">
+            <span className={'dot ' + (online ? 'ok' : 'bad')} />
+            <span>{online ? `เซิร์ฟเวอร์ ${host} ออนไลน์` : `ติดต่อ ${host} ไม่ได้`}</span>
+          </div>
+          <div className="profile">
+            <div className="avatar">{initial(user.name)}</div>
+            <div className="col grow"><b>{user.name}</b><small>{roleLabel}</small></div>
+            <button className="icon-btn" aria-label="ออกจากระบบ" title="ออกจากระบบ" onClick={onLogout}><Logout size={17} /></button>
+          </div>
+        </nav>
+
+        <main className="main">
+          {err && <div className="banner" role="alert">{err}<button className="link" onClick={() => setErr('')}>ปิด</button></div>}
+          {view === 'admin' && isAdmin ? (
+            <Admin base={base} user={user} domain={settings.domain} models={models} online={online} />
+          ) : !current || current.messages.length === 0 ? (
+            <div className="home">
+              <Orb size={112} />
+              <h1>{greeting()} คุณ{firstName}</h1>
+              <p className="muted">ถามเรื่องงาน ข้อมูลบริษัท หรือแนบรูป/เอกสารให้ช่วยอ่าน</p>
+              {composer(false)}
+              <div className="suggestions">
+                {SUGGESTIONS.map((s) => <button key={s} className="sugg" onClick={() => setPrefill({ text: s, n: Date.now() })}>{s}</button>)}
+              </div>
+              {temp && <p className="muted small">แชตนี้เป็นแชตชั่วคราว จะไม่ถูกบันทึกในประวัติ</p>}
+            </div>
+          ) : (
+            <>
+              <header className="chat-head"><h2>{current.title}</h2>{current.temp && <span className="temp-tag">ชั่วคราว</span>}</header>
+              <div className="messages" ref={scroller}>
+                <div className="thread">
+                  {current.messages.map((m, i) => m.role === 'user'
+                    ? <UserMessage key={m.id} m={m} />
+                    : <AssistantMessage key={m.id} m={m}
+                        streaming={busy && i === current.messages.length - 1}
+                        onVote={(v) => patchMsg(current.id, m.id, (x) => ({ ...x, vote: v }))}
+                        onRetry={() => retry(current.id, m.id)}
+                        onReport={() => report(current.id, m)} />)}
+                </div>
+              </div>
+              <div className="bottom">{composer(true)}</div>
+            </>
+          )}
+          {view === 'chat' && <p className="disclaimer">AI อาจตอบผิดได้ ตรวจสอบข้อมูลสำคัญก่อนใช้งาน · ข้อมูลทั้งหมดอยู่ในเซิร์ฟเวอร์ของบริษัท</p>}
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -9,6 +9,7 @@
 #    ./setup-mac.sh --yes           # ไม่ถาม ทำให้ทั้งหมด
 #    ./setup-mac.sh --no-pull       # ติดตั้งอย่างเดียว ยังไม่โหลดโมเดล
 #    MODELS="scb10x/typhoon2.1-gemma3-4b qwen3.5:4b" ./setup-mac.sh   # เลือกโมเดลเอง
+#    MODEL_SET=typhoon ./setup-mac.sh   # เครื่อง 8 GB: ใช้ชุด Typhoon + Gemma แทนโมเดลเดียว (RAM ตึงกว่า)
 # =============================================================================
 set -euo pipefail
 
@@ -126,7 +127,12 @@ if [ -z "${MODELS:-}" ]; then
   #   อ่านรูป/ภาพหน้าจอ → gemma3 (vision) ภาษาไทยใช้ได้
   #   สแกนเอกสาร (OCR) → typhoon-ocr1.5-3b แปลง PDF/รูปเอกสารไทย-อังกฤษ เป็นข้อความ
   OCR="scb10x/typhoon-ocr1.5-3b"
-  if   [ "$RAM_GB" -le 8 ];  then MODELS="scb10x/typhoon2.1-gemma3-4b gemma3:4b $OCR"
+  if   [ "$RAM_GB" -le 8 ] && [ "${MODEL_SET:-single}" = "single" ]; then
+    # เครื่อง 8 GB: โมเดลเดียวทำทุกอย่าง (ไทย/อังกฤษ/อ่านรูป) ~3.4 GB + bge-m3 ~1.2 GB
+    # รวม Open WebUI + macOS แล้วไม่เกิน 8 GB และไม่ต้องสลับโมเดลเข้าออก RAM
+    # OCR สแกนเอกสาร: server/ocr.sh จะโหลด typhoon-ocr เองตอนใช้ครั้งแรก
+    MODELS="qwen3.5:4b"
+  elif [ "$RAM_GB" -le 8 ]; then MODELS="scb10x/typhoon2.1-gemma3-4b gemma3:4b $OCR"
   elif [ "$RAM_GB" -le 16 ]; then MODELS="scb10x/typhoon2.1-gemma3-12b gemma3:4b $OCR"
   elif [ "$RAM_GB" -le 24 ]; then MODELS="scb10x/typhoon2.1-gemma3-12b gemma3:12b $OCR"
   else                            MODELS="scb10x/typhoon2.1-gemma3-12b gemma3:27b $OCR"
@@ -163,8 +169,11 @@ done
 if [ -n "$FIRST_CHAT_MODEL" ]; then
   echo
   c_info "ทดสอบโมเดล $FIRST_CHAT_MODEL ..."
-  ollama run "$FIRST_CHAT_MODEL" "แนะนำตัวเองเป็นภาษาไทยสั้นๆ 1 ประโยค" --hidethinking 2>/dev/null \
-    || ollama run "$FIRST_CHAT_MODEL" "แนะนำตัวเองเป็นภาษาไทยสั้นๆ 1 ประโยค"
+  Q="แนะนำตัวเองเป็นภาษาไทยสั้นๆ 1 ประโยค"
+  # ปิดโหมด "คิดก่อนตอบ" (qwen3.5) ให้ตอบเร็ว — Ollama รุ่นเก่าไม่มี flag นี้ก็ลองแบบปกติ
+  ollama run "$FIRST_CHAT_MODEL" "$Q" --think=false 2>/dev/null \
+    || ollama run "$FIRST_CHAT_MODEL" "$Q" --hidethinking 2>/dev/null \
+    || ollama run "$FIRST_CHAT_MODEL" "$Q"
 fi
 
 echo

@@ -1,0 +1,51 @@
+// ค่าที่เก็บในเครื่อง: ที่อยู่เซิร์ฟเวอร์, session, ประวัติแชต
+import type { User } from './api';
+
+export interface Settings { server: string; domain: string }
+export interface ChatMsg {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  images?: string[];          // data URL ของรูปที่แนบ
+  files?: { id: string; name: string }[];
+  model?: string;
+  modelName?: string;
+  steps?: string[];
+  sources?: string[];
+  vote?: 'up' | 'down';
+  reported?: boolean;
+  error?: string;
+}
+export interface Chat { id: string; title: string; updated: number; temp?: boolean; messages: ChatMsg[] }
+
+const K = { settings: 'icn.settings', session: 'icn.session', chats: 'icn.chats' };
+
+// ในเบราว์เซอร์ตอนพัฒนา ใช้ '' = เรียกผ่าน Vite proxy
+const DEFAULT_SERVER = '__TAURI_INTERNALS__' in window ? 'http://icn-ai.local:8080' : '';
+
+export function loadSettings(): Settings {
+  try { return { server: DEFAULT_SERVER, domain: 'icn.local', ...JSON.parse(localStorage.getItem(K.settings) || '{}') }; }
+  catch { return { server: DEFAULT_SERVER, domain: 'icn.local' }; }
+}
+export function saveSettings(s: Settings) { localStorage.setItem(K.settings, JSON.stringify(s)); }
+
+// "จดจำฉัน" = เก็บ token ไว้ใน localStorage, ไม่จดจำ = sessionStorage (ปิดแอปแล้วต้อง login ใหม่)
+export function loadSession(): User | null {
+  const raw = localStorage.getItem(K.session) ?? sessionStorage.getItem(K.session);
+  try { return raw ? JSON.parse(raw) : null; } catch { return null; }
+}
+export function saveSession(u: User, remember: boolean) {
+  (remember ? localStorage : sessionStorage).setItem(K.session, JSON.stringify(u));
+}
+export function clearSession() { localStorage.removeItem(K.session); sessionStorage.removeItem(K.session); }
+
+export function loadChats(userId: string): Chat[] {
+  try { return JSON.parse(localStorage.getItem(`${K.chats}.${userId}`) || '[]'); } catch { return []; }
+}
+export function saveChats(userId: string, chats: Chat[]) {
+  // ไม่เก็บรูปใหญ่ลง localStorage — เก็บเฉพาะข้อความ
+  const slim = chats.slice(0, 50).map((c) => ({ ...c, messages: c.messages.map(({ images, ...m }) => ({ ...m, images: images?.length ? [] : undefined })) }));
+  localStorage.setItem(`${K.chats}.${userId}`, JSON.stringify(slim));
+}
+
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);

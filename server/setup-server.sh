@@ -14,10 +14,12 @@
 #    2) ตั้งชื่อเครื่อง → เข้าได้ที่ <ชื่อ>.local
 #    3) ติดตั้ง Open WebUI
 #    4) ตั้ง Ollama + Open WebUI เป็น LaunchAgent (เริ่มเองตอน login, ล่มแล้วเปิดใหม่เอง)
+#    5) ติดตั้งครั้งแรก: ถามชื่อผู้ใช้/รหัสผ่านผู้ดูแล (CEO) แล้วสร้างบัญชี admin ให้ + ปิดการสมัครเอง
 # =============================================================================
 set -euo pipefail
 
 SERVER_NAME="${SERVER_NAME:-icn-ai}"
+LOGIN_DOMAIN="${LOGIN_DOMAIN:-icn.local}"   # พิมพ์ชื่อ "ceo" ในแอป = ceo@icn.local
 ACCESS="${ACCESS:-lan}"           # lan | tailscale
 WEBUI_PORT="${WEBUI_PORT:-8080}"
 DATA_DIR="$HOME/.open-webui"
@@ -88,6 +90,30 @@ SECRET="$(cat "$DATA_DIR/.secret_key")"
 if [ "$ACCESS" = "lan" ]; then WEBUI_HOST="0.0.0.0"; else WEBUI_HOST="127.0.0.1"; fi
 
 # ---------------------------------------------------------------------------
+# บัญชีผู้ดูแล (ครั้งแรกเท่านั้น — Open WebUI สร้างให้ตอนเปิดครั้งแรกถ้ายังไม่มีผู้ใช้)
+# ---------------------------------------------------------------------------
+xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+ADMIN_ENV=""
+if [ ! -f "$DATA_DIR/webui.db" ]; then
+  echo
+  info "ตั้งบัญชีผู้ดูแล (CEO) — ใช้ login แอป ICONNEX AI และหน้าหลังบ้าน"
+  read -r -p "  ชื่อผู้ใช้ผู้ดูแล [ceo]: " ADMIN_LOGIN; ADMIN_LOGIN="${ADMIN_LOGIN:-ceo}"
+  read -r -p "  ชื่อที่แสดง [ผู้บริหาร]: " ADMIN_NAME; ADMIN_NAME="${ADMIN_NAME:-ผู้บริหาร}"
+  while :; do
+    read -r -s -p "  รหัสผ่าน (อย่างน้อย 10 ตัว): " P1; echo
+    read -r -s -p "  พิมพ์รหัสผ่านอีกครั้ง: " P2; echo
+    [ "$P1" = "$P2" ] || { warn "รหัสผ่านไม่ตรงกัน ลองใหม่"; continue; }
+    [ "${#P1}" -ge 10 ] || { warn "สั้นเกินไป ต้องอย่างน้อย 10 ตัว"; continue; }
+    break
+  done
+  case "$ADMIN_LOGIN" in *@*) ADMIN_EMAIL="$ADMIN_LOGIN" ;; *) ADMIN_EMAIL="$ADMIN_LOGIN@$LOGIN_DOMAIN" ;; esac
+  ADMIN_ENV="    <key>WEBUI_ADMIN_EMAIL</key><string>$(xml_escape "$ADMIN_EMAIL")</string>
+    <key>WEBUI_ADMIN_NAME</key><string>$(xml_escape "$ADMIN_NAME")</string>
+    <key>WEBUI_ADMIN_PASSWORD</key><string>$(xml_escape "$P1")</string>"
+  ADMIN_PW="$P1"; unset P1 P2
+fi
+
+# ---------------------------------------------------------------------------
 # 4) LaunchAgents
 # ---------------------------------------------------------------------------
 info "หยุด Ollama ที่รันผ่าน brew services (จะใช้ LaunchAgent ของเราแทน)"
@@ -139,6 +165,8 @@ cat > "$WEBUI_PLIST" <<EOF
     <key>WEBUI_NAME</key><string>ICONNEX AI</string>
     <key>OLLAMA_BASE_URL</key><string>http://127.0.0.1:11434</string>
     <key>DEFAULT_USER_ROLE</key><string>pending</string>
+    <key>ENABLE_SIGNUP</key><string>false</string>
+$ADMIN_ENV
     <key>RAG_EMBEDDING_ENGINE</key><string>ollama</string>
     <key>RAG_EMBEDDING_MODEL</key><string>bge-m3</string>
     <key>RAG_OLLAMA_BASE_URL</key><string>http://127.0.0.1:11434</string>
@@ -173,6 +201,30 @@ info "รอ Open WebUI (ครั้งแรกอาจนาน 1–3 นา
 for _ in $(seq 1 180); do curl -fsS "http://127.0.0.1:$WEBUI_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS "http://127.0.0.1:$WEBUI_PORT/health" >/dev/null 2>&1 && ok "Open WebUI ทำงาน" || warn "Open WebUI ยังไม่ตอบ ดู log: $LOGS/openwebui.log"
 
+# สร้าง admin เสร็จแล้ว → ลบรหัสผ่านออกจากไฟล์ตั้งค่า แล้วเปิด service ใหม่
+if [ -n "$ADMIN_ENV" ]; then
+  # ลอง login ด้วยบัญชีที่เพิ่งสร้าง (สร้าง JSON ด้วย python ของ Open WebUI — รหัสผ่านไม่โผล่ใน ps)
+  UVPY="$HOME/.local/share/uv/tools/open-webui/bin/python"
+  ROLE=""
+  for _ in $(seq 1 20); do
+    ROLE="$(ADMIN_EMAIL="$ADMIN_EMAIL" ADMIN_PW="$ADMIN_PW" "$UVPY" -c 'import json,os;print(json.dumps({"email":os.environ["ADMIN_EMAIL"],"password":os.environ["ADMIN_PW"]}))' \
+      | curl -fsS -X POST "http://127.0.0.1:$WEBUI_PORT/api/v1/auths/signin" -H 'Content-Type: application/json' -d @- 2>/dev/null \
+      | "$UVPY" -c 'import json,sys;print(json.load(sys.stdin).get("role",""))' 2>/dev/null || true)"
+    [ "$ROLE" = "admin" ] && break
+    sleep 3
+  done
+  unset ADMIN_PW
+  # ลบรหัสผ่านออกจากไฟล์ตั้งค่าเสมอ แล้วเปิด service ใหม่
+  sed -i '' '/WEBUI_ADMIN_/d' "$WEBUI_PLIST"
+  launchctl bootout "gui/$UID_NUM/com.iconnex.openwebui" 2>/dev/null || true
+  launchctl bootstrap "gui/$UID_NUM" "$WEBUI_PLIST"
+  if [ "$ROLE" = "admin" ]; then
+    ok "สร้างบัญชีผู้ดูแล $ADMIN_EMAIL แล้ว (ในแอปพิมพ์ชื่อผู้ใช้: $ADMIN_LOGIN)"
+  else
+    warn "login บัญชีผู้ดูแลไม่สำเร็จ — ดู log: $LOGS/openwebui.log แล้วดู server/README.md หัวข้อ \"ลืมรหัสผ่านผู้ดูแล\""
+  fi
+fi
+
 # ---------------------------------------------------------------------------
 # สรุป
 # ---------------------------------------------------------------------------
@@ -196,9 +248,10 @@ fi
 cat <<EOF
 
 สิ่งที่ต้องทำเองต่อ (ดู server/README.md):
-  1. เปิดเว็บแล้วสมัครบัญชีแรก = admin (CEO)
-  2. Admin Panel → Settings → General → ปิด "Enable New Sign Ups"
-  3. Admin Panel → Users → สร้างบัญชีพนักงาน
+  1. login แอป ICONNEX AI ด้วยบัญชีผู้ดูแล → เมนู "หลังบ้าน" → เพิ่มบัญชีพนักงาน + อัปโหลดเอกสารเข้าคลังความรู้
+     (ปิดการสมัครเองไว้แล้ว — มีแต่ผู้ดูแลที่เพิ่มบัญชีได้)
+  2. ตั้งค่าละเอียด: เปิด http://$SERVER_NAME.local:$WEBUI_PORT/admin ในเบราว์เซอร์ (ในเว็บต้องพิมพ์อีเมลเต็ม เช่น ${ADMIN_EMAIL:-ceo@$LOGIN_DOMAIN})
+  3. ลืมรหัสผู้ดูแล: ดู server/README.md หัวข้อ "ลืมรหัสผ่านผู้ดูแล"
   4. System Settings → Users & Groups → ตั้ง Automatically log in (ให้ service เริ่มเองหลังไฟดับ)
   5. ตั้ง IP คงที่ให้เครื่องนี้ในเราเตอร์ (DHCP reservation)
   6. เช็คสถานะ: ./status.sh   สำรองข้อมูล: ./backup.sh
