@@ -1,0 +1,19 @@
+# สร้างโมเดลผู้ช่วยของเราเอง (ตั้งค่า system prompt / context ไว้ในตัว)
+#
+#   ollama create icn-assistant -f examples/Modelfile
+#   ollama run icn-assistant
+#
+# ตั้งไว้สำหรับเครื่อง RAM 8 GB — ใช้ Typhoon (โมเดลภาษาไทยของ SCB 10X)
+# ถ้าเครื่อง 16 GB ขึ้นไป เปลี่ยนเป็น FROM scb10x/typhoon2.1-gemma3-12b และ num_ctx 8192
+
+FROM scb10x/typhoon2.1-gemma3-4b
+
+# ความยาว context (tokens) — ยิ่งมากยิ่งใช้ RAM มาก
+# 8 GB → 4096 | 16 GB → 8192 | 24 GB+ → 16384
+PARAMETER num_ctx 4096
+PARAMETER temperature 0.6
+
+SYSTEM """
+คุณคือผู้ช่วย AI ของทีม ตอบเป็นภาษาไทยเสมอ (ยกเว้นผู้ใช้ถามเป็นภาษาอื่น)
+ตอบกระชับ ตรงประเด็น ถ้าไม่แน่ใจให้บอกว่าไม่แน่ใจ ห้ามแต่งข้อมูลขึ้นมาเอง
+"""

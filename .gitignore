@@ -1,0 +1,20 @@
+# macOS / Windows
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# ความลับ / ข้อมูลบริษัท — ห้ามขึ้น GitHub
+.env
+*.secret
+.secret_key
+*.tar.gz
+ICONNEX-AI-Backups/
+.open-webui/
+
+# ผลลัพธ์ OCR ของเอกสารบริษัท
+*.ocr.md
+OCR-output/
