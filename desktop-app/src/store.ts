@@ -20,12 +20,15 @@ export interface Chat { id: string; title: string; updated: number; temp?: boole
 
 const K = { settings: 'icn.settings', session: 'icn.session', chats: 'icn.chats' };
 
-// ในเบราว์เซอร์ตอนพัฒนา ใช้ '' = เรียกผ่าน Vite proxy
-const DEFAULT_SERVER = '__TAURI_INTERNALS__' in window ? 'http://icn-ai.local:8080' : '';
+// แอปบนคอม: ต่อไปที่เซิร์ฟเวอร์ · เวอร์ชันเว็บ (และตอนพัฒนา): '' = เซิร์ฟเวอร์เดียวกับหน้าเว็บ
+const IS_APP = '__TAURI_INTERNALS__' in window;
+const DEFAULT_SERVER = IS_APP ? 'http://icn-ai.local:8080' : '';
 
 export function loadSettings(): Settings {
-  try { return { server: DEFAULT_SERVER, domain: 'icn.local', ...JSON.parse(localStorage.getItem(K.settings) || '{}') }; }
-  catch { return { server: DEFAULT_SERVER, domain: 'icn.local' }; }
+  let s: Settings;
+  try { s = { server: DEFAULT_SERVER, domain: 'icn.local', ...JSON.parse(localStorage.getItem(K.settings) || '{}') }; }
+  catch { s = { server: DEFAULT_SERVER, domain: 'icn.local' }; }
+  return IS_APP ? s : { ...s, server: '' };
 }
 export function saveSettings(s: Settings) { localStorage.setItem(K.settings, JSON.stringify(s)); }
 

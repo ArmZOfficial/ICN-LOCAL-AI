@@ -68,7 +68,7 @@ export function Admin({ base, user, domain, models, online }: { base: string; us
         </div>
         <div className="row-gap">
           <button className="btn-ghost" onClick={reload} disabled={loading}><Retry size={14} />{loading ? 'กำลังโหลด…' : 'โหลดใหม่'}</button>
-          <button className="btn-dark" onClick={() => openExternal(`${base || 'http://localhost:8787'}/admin`)}>ตั้งค่าขั้นสูง (Open WebUI)</button>
+          <button className="btn-dark" onClick={() => openExternal(api.advancedUrl(base))}>ตั้งค่าขั้นสูง (Open WebUI)</button>
         </div>
       </header>
       <div className="tabs" role="tablist">

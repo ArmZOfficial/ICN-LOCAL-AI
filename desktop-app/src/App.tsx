@@ -13,7 +13,7 @@ import { Admin } from './Admin';
 import { FirstPassword } from './FirstPassword';
 import { ThemeSwitch, useTheme, type ThemePref } from './theme';
 import * as ocr from './ocr';
-import { Gear, Logout, Plus, Search } from './icons';
+import { Gear, Logout, Plus, Search, Menu } from './icons';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -123,7 +123,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
   const patchMsg = (chatId: string, msgId: string, f: (m: ChatMsg) => ChatMsg) =>
     setChats((cs) => cs.map((c) => (c.id !== chatId ? c : { ...c, messages: c.messages.map((m) => (m.id === msgId ? f(m) : m)) })));
 
-  function newChat() { abort.current?.abort(); setCurrentId(null); setTemp(false); setView('chat'); }
+  function newChat() { abort.current?.abort(); setCurrentId(null); setTemp(false); setView('chat'); setNavOpen(false); }
 
   async function send(text: string, att: Attachments) {
     if (!models.length) { setErr('ยังไม่มีผู้ช่วยให้เลือก — เช็คการเชื่อมต่อเซิร์ฟเวอร์'); return; }
@@ -308,9 +308,19 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
     return [...new Set([...popular, ...mine.slice(-300).reverse()])];
   }, [popular, chats]);
 
+  // มือถือ: เมนูซ้ายเป็นลิ้นชัก — ปิดเองเมื่อเลือกแชต/หลังบ้าน หรือกด Esc
+  const [navOpen, setNavOpen] = useState(false);
+  useEffect(() => {
+    if (!navOpen) return;
+    const onKey = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') setNavOpen(false); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [navOpen]);
+  const mobileTitle = view === 'admin' && isAdmin ? 'หลังบ้าน' : current && current.messages.length ? current.title : 'ICONNEX AI';
+
   const firstName = user.name.split(' ')[0];
   const roleLabel = user.role === 'admin' ? 'ผู้ดูแลระบบ' : 'พนักงาน';
-  const host = base ? base.replace(/^https?:\/\//, '').replace(/:\d+$/, '') : 'ทดสอบ (mock)';
+  const host = api.serverLabel(base);
 
   const composer = (compact: boolean) => (
     <Composer models={models} modelId={modelId} onModel={setModelId} auto={auto} onAuto={setAuto} hints={hints}
@@ -320,8 +330,10 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
 
   return (
     <div className="frame">
-      <div className="window app">
-        <nav className="sidebar" aria-label="ประวัติแชต">
+      <div className={'window app' + (navOpen ? ' nav-open' : '')}>
+        {navOpen && <div className="scrim" onClick={() => setNavOpen(false)} aria-hidden />}
+        <nav className="sidebar" aria-label="ประวัติแชต"
+          onClick={(e) => { if ((e.target as HTMLElement).closest('.hist, .admin-link')) setNavOpen(false); }}>
           <Brand />
           <button className="new-chat" onClick={newChat}><Plus size={16} />แชตใหม่</button>
           {isAdmin && (
@@ -359,6 +371,11 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
         </nav>
 
         <main className="main">
+          <header className="mobile-bar">
+            <button className="icon-btn" aria-label="เปิดเมนู" aria-expanded={navOpen} onClick={() => setNavOpen(true)}><Menu size={20} /></button>
+            <span className="mobile-title">{mobileTitle}</span>
+            <button className="icon-btn" aria-label="แชตใหม่" onClick={newChat}><Plus size={20} /></button>
+          </header>
           {err && <div className="banner" role="alert">{err}<button className="link" onClick={() => setErr('')}>ปิด</button></div>}
           {view === 'admin' && isAdmin ? (
             <Admin base={base} user={user} domain={settings.domain} models={ocrModel ? [...models, ocrModel] : models} online={online} />

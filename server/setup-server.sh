@@ -5,9 +5,12 @@
 #  ต้องรัน ../setup-mac.sh (ติดตั้ง Ollama + โหลดโมเดล) ให้เสร็จก่อน
 #
 #  วิธีใช้:
-#    ./setup-server.sh                       # เปิดให้เครื่องใน LAN เข้าได้ (http://icn-ai.local:8080)
-#    ACCESS=tailscale ./setup-server.sh      # เข้าผ่าน Tailscale เท่านั้น (HTTPS, แนะนำ)
+#    ./setup-server.sh                       # ถามว่าจะให้ใช้ได้ที่ไหน (ในออฟฟิศ / นอกออฟฟิศด้วย)
+#    ACCESS=lan ./setup-server.sh            # เฉพาะในวง LAN ออฟฟิศ (http://icn-ai.local)
+#    ACCESS=both ./setup-server.sh           # ในออฟฟิศ + นอกออฟฟิศ/มือถือ ผ่าน Tailscale (HTTPS)
+#    ACCESS=tailscale ./setup-server.sh      # ผ่าน Tailscale เท่านั้น
 #    SERVER_NAME=icn-ai ./setup-server.sh    # ตั้งชื่อเครื่อง (ค่าเริ่มต้น icn-ai)
+#    WEB_PORT=8000 ./setup-server.sh         # พอร์ตหน้าเว็บ (ค่าเริ่มต้น 80 = ไม่ต้องพิมพ์พอร์ต)
 #
 #  สิ่งที่สคริปต์ทำ:
 #    1) ตั้งค่าไฟ: ไม่ sleep, ไฟดับแล้วเปิดเครื่องเอง, ค้างแล้วรีสตาร์ทเอง
@@ -15,13 +18,19 @@
 #    3) ติดตั้ง Open WebUI
 #    4) ตั้ง Ollama + Open WebUI เป็น LaunchAgent (เริ่มเองตอน login, ล่มแล้วเปิดใหม่เอง)
 #    5) ติดตั้งครั้งแรก: ถามชื่อผู้ใช้/รหัสผ่านผู้ดูแล (CEO) แล้วสร้างบัญชี admin ให้ + ปิดการสมัครเอง
+#    6) สร้างหน้าเว็บ ICONNEX AI แล้วเปิดด้วย Caddy → ใช้ผ่านเบราว์เซอร์/มือถือได้ ไม่ต้องลงโปรแกรม
+#    7) (ถ้าเลือก) ติดตั้งและเชื่อม Tailscale ให้เอง → ใช้นอกออฟฟิศได้ผ่าน HTTPS
 # =============================================================================
 set -euo pipefail
 
 SERVER_NAME="${SERVER_NAME:-icn-ai}"
 LOGIN_DOMAIN="${LOGIN_DOMAIN:-icn.local}"   # พิมพ์ชื่อ "ceo" ในแอป = ceo@icn.local
-ACCESS="${ACCESS:-lan}"           # lan | tailscale
+ACCESS="${ACCESS:-}"              # lan | both | tailscale (ว่าง = ถาม)
 WEBUI_PORT="${WEBUI_PORT:-8080}"
+WEB_PORT="${WEB_PORT:-80}"
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+WEB_DIR="$HOME/.iconnex-web"
+CADDYFILE="$HOME/.config/iconnex/Caddyfile"
 DATA_DIR="$HOME/.open-webui"
 AGENTS="$HOME/Library/LaunchAgents"
 LOGS="$HOME/Library/Logs/iconnex-ai"
@@ -34,7 +43,15 @@ die()  { printf "\033[31m✘ %s\033[0m\n" "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = "Darwin" ] || die "ใช้กับ macOS เท่านั้น"
 [ "$(uname -m)" = "arm64" ]  || die "ต้องเป็น Apple Silicon"
-case "$ACCESS" in lan|tailscale) ;; *) die "ACCESS ต้องเป็น lan หรือ tailscale" ;; esac
+if [ -z "$ACCESS" ]; then
+  echo "จะให้พนักงานใช้ ICONNEX AI ได้ที่ไหน?"
+  echo "  1) เฉพาะในออฟฟิศ (Wi-Fi/LAN เดียวกัน)"
+  echo "  2) ในออฟฟิศ + นอกออฟฟิศ/มือถือ ผ่าน Tailscale (แนะนำ ถ้า CEO จะใช้ข้างนอก)"
+  echo "  3) ผ่าน Tailscale เท่านั้น"
+  read -r -p "เลือก [2]: " C
+  case "${C:-2}" in 1) ACCESS=lan ;; 3) ACCESS=tailscale ;; *) ACCESS=both ;; esac
+fi
+case "$ACCESS" in lan|both|tailscale) ;; *) die "ACCESS ต้องเป็น lan, both หรือ tailscale" ;; esac
 [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 command -v brew   >/dev/null || die "ไม่พบ Homebrew — รัน ../setup-mac.sh ก่อน"
 command -v ollama >/dev/null || die "ไม่พบ Ollama — รัน ../setup-mac.sh ก่อน"
@@ -87,7 +104,9 @@ if [ ! -s "$DATA_DIR/.secret_key" ]; then
 fi
 SECRET="$(cat "$DATA_DIR/.secret_key")"
 
-if [ "$ACCESS" = "lan" ]; then WEBUI_HOST="0.0.0.0"; else WEBUI_HOST="127.0.0.1"; fi
+# lan/both: เครื่องใน LAN เข้าได้ · tailscale: ฟังเฉพาะในเครื่อง ให้ Tailscale เป็นทางเข้าเดียว
+if [ "$ACCESS" = "tailscale" ]; then WEBUI_HOST="127.0.0.1"; WEB_BIND="bind 127.0.0.1"; else WEBUI_HOST="0.0.0.0"; WEB_BIND=""; fi
+UVPY="$HOME/.local/share/uv/tools/open-webui/bin/python"
 
 # ---------------------------------------------------------------------------
 # บัญชีผู้ดูแล (ครั้งแรกเท่านั้น — Open WebUI สร้างให้ตอนเปิดครั้งแรกถ้ายังไม่มีผู้ใช้)
@@ -205,7 +224,6 @@ curl -fsS "http://127.0.0.1:$WEBUI_PORT/health" >/dev/null 2>&1 && ok "Open WebU
 # สร้าง admin เสร็จแล้ว → ลบรหัสผ่านออกจากไฟล์ตั้งค่า แล้วเปิด service ใหม่
 if [ -n "$ADMIN_ENV" ]; then
   # ลอง login ด้วยบัญชีที่เพิ่งสร้าง (สร้าง JSON ด้วย python ของ Open WebUI — รหัสผ่านไม่โผล่ใน ps)
-  UVPY="$HOME/.local/share/uv/tools/open-webui/bin/python"
   ROLE=""
   for _ in $(seq 1 20); do
     ROLE="$(ADMIN_EMAIL="$ADMIN_EMAIL" ADMIN_PW="$ADMIN_PW" "$UVPY" -c 'import json,os;print(json.dumps({"email":os.environ["ADMIN_EMAIL"],"password":os.environ["ADMIN_PW"]}))' \
@@ -227,23 +245,127 @@ if [ -n "$ADMIN_ENV" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 6) หน้าเว็บ ICONNEX AI (ใช้ผ่านเบราว์เซอร์/มือถือ) — Caddy เปิดหน้าเว็บ และส่ง /api ต่อให้ Open WebUI
+# ---------------------------------------------------------------------------
+command -v npm   >/dev/null || { info "ติดตั้ง Node.js (ใช้สร้างหน้าเว็บ)..."; brew install node; }
+command -v caddy >/dev/null || { info "ติดตั้ง Caddy (ตัวเปิดหน้าเว็บ ใช้ RAM ราว 20–40 MB)..."; brew install caddy; }
+CADDY_BIN="$(command -v caddy)"
+if [ -f "$REPO_DIR/desktop-app/package.json" ]; then
+  info "สร้างหน้าเว็บ ICONNEX AI..."
+  ( cd "$REPO_DIR/desktop-app" && npm ci --no-audit --no-fund --loglevel=error && npm run build ) \
+    && mkdir -p "$WEB_DIR" && rsync -a --delete "$REPO_DIR/desktop-app/dist/" "$WEB_DIR/" \
+    && ok "สร้างหน้าเว็บแล้ว" || warn "สร้างหน้าเว็บไม่สำเร็จ — แอปบนคอมยังใช้ได้ตามปกติ ลองรันสคริปต์นี้ใหม่ภายหลัง"
+else
+  warn "ไม่พบโฟลเดอร์ desktop-app — ข้ามการสร้างหน้าเว็บ (ต้อง clone ทั้ง repo มาไว้บนเครื่องนี้)"
+fi
+
+mkdir -p "$(dirname "$CADDYFILE")"
+cat > "$CADDYFILE" <<EOF
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+http://:$WEB_PORT {
+	$WEB_BIND
+	# API ของ Open WebUI (แชตแบบ stream ส่งต่อทันที ไม่พักไว้)
+	@api path /api/* /health /ws/*
+	handle @api {
+		reverse_proxy 127.0.0.1:$WEBUI_PORT {
+			flush_interval -1
+		}
+	}
+	handle {
+		root * $WEB_DIR
+		encode zstd gzip
+		try_files {path} /index.html
+		header /assets/* Cache-Control "public, max-age=31536000, immutable"
+		header /index.html Cache-Control "no-cache"
+		file_server
+	}
+}
+EOF
+"$CADDY_BIN" validate --config "$CADDYFILE" --adapter caddyfile >/dev/null 2>&1 || warn "ไฟล์ตั้งค่า Caddy มีปัญหา: $CADDYFILE"
+
+WEB_PLIST="$AGENTS/com.iconnex.web.plist"
+cat > "$WEB_PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.iconnex.web</string>
+  <key>ProgramArguments</key><array><string>$CADDY_BIN</string><string>run</string><string>--config</string><string>$CADDYFILE</string><string>--adapter</string><string>caddyfile</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$LOGS/web.log</string>
+  <key>StandardErrorPath</key><string>$LOGS/web.log</string>
+</dict>
+</plist>
+EOF
+launchctl bootout "gui/$UID_NUM/com.iconnex.web" 2>/dev/null || true
+launchctl bootstrap "gui/$UID_NUM" "$WEB_PLIST"
+for _ in $(seq 1 15); do curl -fsS "http://127.0.0.1:$WEB_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
+if curl -fsS "http://127.0.0.1:$WEB_PORT/health" >/dev/null 2>&1; then ok "หน้าเว็บทำงานที่พอร์ต $WEB_PORT"
+else warn "หน้าเว็บยังไม่ตอบ — ดู log: $LOGS/web.log (ถ้าพอร์ต $WEB_PORT ถูกใช้อยู่ ลอง WEB_PORT=8000 ./setup-server.sh)"; fi
+
+# ---------------------------------------------------------------------------
+# 7) Tailscale — ใช้นอกออฟฟิศ/มือถือได้ผ่าน HTTPS โดยไม่เปิดพอร์ตออกอินเทอร์เน็ต
+# ---------------------------------------------------------------------------
+TS_URL=""
+if [ "$ACCESS" != "lan" ]; then
+  command -v tailscale >/dev/null || { info "ติดตั้ง Tailscale..."; brew install tailscale; }
+  # tailscaled เป็น LaunchDaemon → เชื่อมเองตั้งแต่เปิดเครื่อง ไม่ต้องรอ login หน้าจอ
+  sudo "$(command -v tailscaled)" install-system-daemon >/dev/null 2>&1 || warn "ติดตั้ง tailscaled เป็น system daemon ไม่สำเร็จ"
+  ts_state() { sudo tailscale status --json 2>/dev/null | "$UVPY" -c 'import json,sys;print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null; }
+  for _ in $(seq 1 20); do [ -n "$(ts_state)" ] && break; sleep 1; done
+  if [ "$(ts_state)" != "Running" ]; then
+    echo
+    info "เชื่อม Mac mini เข้า Tailscale ของบริษัท"
+    echo "  ใส่ Auth key (สร้างที่ https://login.tailscale.com/admin/settings/keys)"
+    read -r -s -p "  หรือกด Enter เพื่อ login ผ่านลิงก์แทน: " TS_KEY; echo
+    if [ -n "$TS_KEY" ]; then
+      KEYFILE="$(mktemp)"; chmod 600 "$KEYFILE"; printf '%s' "$TS_KEY" > "$KEYFILE"; unset TS_KEY
+      sudo tailscale up --hostname="$SERVER_NAME" --auth-key="file:$KEYFILE" || warn "เชื่อม Tailscale ไม่สำเร็จ"
+      rm -f "$KEYFILE"
+    else
+      sudo tailscale up --hostname="$SERVER_NAME" || warn "เชื่อม Tailscale ไม่สำเร็จ"
+    fi
+  fi
+  if [ "$(ts_state)" = "Running" ]; then
+    TS_HOST="$(sudo tailscale status --json | "$UVPY" -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
+    # 443 = หน้าเว็บ/แอป ICONNEX · 8443 = Open WebUI (ตั้งค่าขั้นสูง)
+    if sudo tailscale serve --bg --https=443 "http://127.0.0.1:$WEB_PORT" >/dev/null \
+       && sudo tailscale serve --bg --https=8443 "http://127.0.0.1:$WEBUI_PORT" >/dev/null; then
+      TS_URL="https://$TS_HOST"; ok "เปิด HTTPS ผ่าน Tailscale แล้ว: $TS_URL"
+    else
+      warn "เปิด HTTPS ไม่สำเร็จ — ใน Tailscale admin console เปิด DNS → MagicDNS และ HTTPS Certificates แล้วรันสคริปต์นี้ใหม่"
+    fi
+  else
+    warn "ยังไม่ได้เชื่อม Tailscale — รันสคริปต์นี้ใหม่เมื่อพร้อม"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # สรุป
 # ---------------------------------------------------------------------------
 IP="$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo '?')"
 echo
 ok "เซิร์ฟเวอร์พร้อมแล้ว"
-if [ "$ACCESS" = "lan" ]; then
+if [ "$WEB_PORT" = "80" ]; then WEB_SUFFIX=""; else WEB_SUFFIX=":$WEB_PORT"; fi
+if [ "$ACCESS" != "tailscale" ]; then
 cat <<EOF
 
-เข้าใช้งานจากเครื่องในออฟฟิศ:  http://$SERVER_NAME.local:$WEBUI_PORT   (หรือ http://$IP:$WEBUI_PORT)
-⚠ โหมด LAN เป็น HTTP — ใช้เฉพาะในวงแลนออฟฟิศ ห้าม forward port $WEBUI_PORT ออกอินเทอร์เน็ต
+ในออฟฟิศ (เบราว์เซอร์/มือถือ หรือใส่ในแอป):  http://$SERVER_NAME.local$WEB_SUFFIX   (หรือ http://$IP$WEB_SUFFIX)
+⚠ ในวง LAN เป็น HTTP — ห้าม forward port $WEB_PORT / $WEBUI_PORT ออกอินเทอร์เน็ต
 EOF
-else
+fi
+if [ -n "$TS_URL" ]; then
 cat <<EOF
 
-Open WebUI ฟังเฉพาะในเครื่อง — เปิด HTTPS ผ่าน Tailscale:
-  brew install --cask tailscale     # แล้ว login ในแอป Tailscale
-  tailscale serve --bg $WEBUI_PORT  # ได้ลิงก์ https://$SERVER_NAME.<tailnet>.ts.net
+ทุกที่ผ่าน Tailscale (HTTPS):  $TS_URL
+  เครื่อง/มือถือที่จะใช้ ต้องลงแอป Tailscale และ login บัญชีบริษัทก่อน
+  มือถือ: เปิดลิงก์ใน Safari/Chrome → แชร์ → "เพิ่มไปยังหน้าจอโฮม"
 EOF
 fi
 cat <<EOF
@@ -251,7 +373,7 @@ cat <<EOF
 สิ่งที่ต้องทำเองต่อ (ดู server/README.md):
   1. login แอป ICONNEX AI ด้วยบัญชีผู้ดูแล → เมนู "หลังบ้าน" → เพิ่มบัญชีพนักงาน + อัปโหลดเอกสารเข้าคลังความรู้
      (ปิดการสมัครเองไว้แล้ว — มีแต่ผู้ดูแลที่เพิ่มบัญชีได้)
-  2. ตั้งค่าละเอียด: เปิด http://$SERVER_NAME.local:$WEBUI_PORT/admin ในเบราว์เซอร์ (ในเว็บต้องพิมพ์อีเมลเต็ม เช่น ${ADMIN_EMAIL:-ceo@$LOGIN_DOMAIN})
+  2. ตั้งค่าละเอียด: ปุ่ม "ตั้งค่าขั้นสูง" ในหลังบ้าน (หรือ http://$SERVER_NAME.local:$WEBUI_PORT/admin) (ในเว็บต้องพิมพ์อีเมลเต็ม เช่น ${ADMIN_EMAIL:-ceo@$LOGIN_DOMAIN})
   3. ลืมรหัสผู้ดูแล: ดู server/README.md หัวข้อ "ลืมรหัสผ่านผู้ดูแล"
   4. System Settings → Users & Groups → ตั้ง Automatically log in (ให้ service เริ่มเองหลังไฟดับ)
   5. ตั้ง IP คงที่ให้เครื่องนี้ในเราเตอร์ (DHCP reservation)

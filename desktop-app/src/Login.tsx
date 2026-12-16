@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ping, signIn, toEmail, TEMP_PASSWORD, type User } from './api';
+import { isTauri, ping, serverLabel, signIn, toEmail, TEMP_PASSWORD, type User } from './api';
 import { saveSettings, type Settings } from './store';
 import { Orb, Brand, Wordmark } from './Orb';
 import { Eye, Lock, Book, Image, Gear } from './icons';
@@ -46,7 +46,7 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
     saveSettings(s); onSettings(s); setEditing(false);
   }
 
-  const host = settings.server ? settings.server.replace(/^https?:\/\//, '') : 'เซิร์ฟเวอร์ทดสอบ';
+  const host = serverLabel(settings.server);
 
   return (
     <div className="frame">
@@ -55,10 +55,10 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
           <Brand sub="ICONNEX WORLD" />
           <div className="right">
           <ThemeSwitch pref={theme} onChange={onTheme} />
-          <button className="pill" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
+          <button className="pill" onClick={() => isTauri && setEditing((v) => !v)} aria-expanded={isTauri ? editing : undefined} disabled={!isTauri} title={isTauri ? 'ตั้งที่อยู่เซิร์ฟเวอร์' : undefined}>
             <span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} />
             {online === null ? 'กำลังเช็คเซิร์ฟเวอร์…' : online ? `เชื่อมต่อ ${host} แล้ว` : `ติดต่อ ${host} ไม่ได้`}
-            <Gear size={13} />
+            {isTauri && <Gear size={13} />}
           </button>
           </div>
         </header>

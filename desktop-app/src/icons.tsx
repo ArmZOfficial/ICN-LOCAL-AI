@@ -29,4 +29,5 @@ export const Doc = mk('M7 3h7l5 5v13H7zM14 3v5h5', 2);
 export const Logout = mk('M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10', 1.8);
 export const Gear = ({ size, ...p }: P) => <svg {...base(size, 1.8)} {...p}><circle cx="12" cy="12" r="3" /><path d="M12 2v3M12 19v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M2 12h3M19 12h3M4.9 19.1L7 17M17 7l2.1-2.1" /></svg>;
 export const X = mk('M6 6l12 12M18 6L6 18', 2);
+export const Menu = mk('M4 7h16M4 12h16M4 17h10', 2);
 export const Globe = ({ size, ...p }: P) => <svg {...base(size, 1.7)} {...p}><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" /></svg>;

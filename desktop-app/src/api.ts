@@ -4,6 +4,19 @@
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+/** ชื่อเซิร์ฟเวอร์ที่โชว์ในแอป ('' = เซิร์ฟเวอร์เดียวกับหน้าเว็บ) */
+export function serverLabel(base: string) {
+  if (base) return base.replace(/^https?:\/\//, '').replace(/:\d+$/, '');
+  return import.meta.env.DEV ? 'ทดสอบ (mock)' : location.hostname;
+}
+
+/** หน้า Open WebUI เต็ม (ตั้งค่าขั้นสูง): ในวง LAN พอร์ต 8080 · ผ่าน Tailscale HTTPS พอร์ต 8443 */
+export function advancedUrl(base: string) {
+  const u = new URL(base || (import.meta.env.DEV ? 'http://localhost:8787' : location.origin));
+  if (!u.port || u.port === '80' || u.port === '443') u.port = u.protocol === 'https:' ? '8443' : '8080';
+  return `${u.origin}/admin`;
+}
 const http: typeof fetch = isTauri ? (tauriFetch as typeof fetch) : window.fetch.bind(window);
 
 export interface User { id: string; name: string; email: string; role: string; token: string }
