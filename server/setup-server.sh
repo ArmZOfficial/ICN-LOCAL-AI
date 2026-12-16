@@ -321,7 +321,7 @@ if [ "$ACCESS" != "lan" ]; then
   for _ in $(seq 1 20); do [ -n "$(ts_state)" ] && break; sleep 1; done
   if [ "$(ts_state)" != "Running" ]; then
     echo
-    info "เชื่อม Mac mini เข้า Tailscale ของบริษัท"
+    info "เชื่อม Mac mini เข้า Tailscale (ใช้บัญชีกลางของบริษัทบนแพ็กเกจฟรี Personal)"
     echo "  ใส่ Auth key (สร้างที่ https://login.tailscale.com/admin/settings/keys)"
     read -r -s -p "  หรือกด Enter เพื่อ login ผ่านลิงก์แทน: " TS_KEY; echo
     if [ -n "$TS_KEY" ]; then
@@ -364,8 +364,12 @@ if [ -n "$TS_URL" ]; then
 cat <<EOF
 
 ทุกที่ผ่าน Tailscale (HTTPS):  $TS_URL
-  เครื่อง/มือถือที่จะใช้ ต้องลงแอป Tailscale และ login บัญชีบริษัทก่อน
-  มือถือ: เปิดลิงก์ใน Safari/Chrome → แชร์ → "เพิ่มไปยังหน้าจอโฮม"
+  แอดมิน (สำหรับ 1–4 คนที่ใช้นอกออฟฟิศ · ฟรีไม่ต้องจ่ายรายเดือน):
+    เข้า https://login.tailscale.com/admin/machines → กด ... หลังเครื่อง $SERVER_NAME → Share this machine... → ส่งลิงก์เชิญ
+  ฝั่งผู้ใช้ (เช่น CEO บนมือถือ):
+    1. ลงแอป Tailscale → login ด้วยบัญชีส่วนตัว (Gmail / Apple ID) → กดรับลิงก์เชิญ (Accept)
+    2. เปิดลิงก์เต็ม $TS_URL ใน Safari/Chrome → แชร์ → "เพิ่มไปยังหน้าจอโฮม"
+    3. login ด้วยบัญชี ICONNEX AI ของตัวเอง (แยกแชตและสิทธิ์ในหลังบ้าน)
 EOF
 fi
 cat <<EOF
