@@ -7,7 +7,7 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 const http: typeof fetch = isTauri ? (tauriFetch as typeof fetch) : window.fetch.bind(window);
 
 export interface User { id: string; name: string; email: string; role: string; token: string }
-export interface Model { id: string; name: string; desc: string; vision: boolean; kind: 'chat' | 'vision' }
+export interface Model { id: string; name: string; desc: string; vision: boolean; kind: 'chat' | 'vision' | 'ocr' }
 export type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 export interface ApiMessage { role: 'system' | 'user' | 'assistant'; content: string | Part[] }
 
@@ -56,7 +56,8 @@ export async function me(base: string, token: string): Promise<Omit<User, 'token
   return call(base, '/api/v1/auths/', { token });
 }
 
-const HIDDEN = /(embed|bge|ocr|rerank)/i;
+const HIDDEN = /(embed|bge|rerank)/i;
+const OCR = /ocr/i; // Typhoon OCR: ไม่ขึ้นในเมนู แอปเรียกใช้เองตอนแนบเอกสารสแกน
 const VISION = /(gemma3|gemma4|qwen3\.5|qwen2\.5vl|llava|vision|-vl)/i;
 
 interface RawModel { id: string; name?: string; info?: { meta?: { description?: string; capabilities?: { vision?: boolean } } } }
@@ -66,6 +67,7 @@ export async function listModels(base: string, token: string): Promise<Model[]> 
   return r.data
     .filter((m) => !HIDDEN.test(m.id))
     .map((m) => {
+      if (OCR.test(m.id)) return { id: m.id, name: 'Typhoon OCR', desc: 'อ่านเอกสารสแกน', vision: true, kind: 'ocr' } as Model;
       const thai = /typhoon/i.test(m.id); // Typhoon 2.1 สร้างจาก gemma3 แต่อ่านรูปไม่ได้
       const vision = m.info?.meta?.capabilities?.vision ?? (!thai && VISION.test(m.id));
       const desc = m.info?.meta?.description
@@ -90,7 +92,7 @@ export interface StreamHandlers {
 /** ส่งคำถามแบบ streaming (รูปแบบเดียวกับ OpenAI) */
 export async function streamChat(
   base: string, token: string,
-  body: { model: string; messages: ApiMessage[]; files?: { type: 'file'; id: string }[] },
+  body: { model: string; messages: ApiMessage[]; files?: { type: 'file'; id: string }[]; params?: Record<string, number | string> },
   h: StreamHandlers, signal?: AbortSignal,
 ): Promise<void> {
   let res: Response;

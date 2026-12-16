@@ -11,12 +11,27 @@ export function Orb({ size = 96 }: { size?: number }) {
 export function Brand({ sub = 'ICONNEX WORLD' }: { sub?: string }) {
   return (
     <div className="brand">
-      <span className="brand-mark">
-        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.7" aria-hidden>
-          <circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3c2.8 3 2.8 15 0 18M12 3c-2.8 3-2.8 15 0 18" />
-        </svg>
-      </span>
+      <Logo className="brand-mark" />
       <span className="brand-text"><b>ICONNEX AI</b><small>{sub}</small></span>
     </div>
+  );
+}
+
+/** โลโก้ ICONNEX WORLD — สีน้ำเงินบนพื้นสว่าง / สีขาวบนธีมมืด */
+export function Logo({ className = '', alt = '' }: { className?: string; alt?: string }) {
+  return (
+    <span className={'logo ' + className}>
+      <img className="logo-light" src="/brand/mark.png" alt={alt} draggable={false} />
+      <img className="logo-dark" src="/brand/mark-white.png" alt="" aria-hidden draggable={false} />
+    </span>
+  );
+}
+
+export function Wordmark({ className = '' }: { className?: string }) {
+  return (
+    <span className={'logo wordmark ' + className}>
+      <img className="logo-light" src="/brand/wordmark.png" alt="ICONNEX WORLD" draggable={false} />
+      <img className="logo-dark" src="/brand/wordmark-white.png" alt="" aria-hidden draggable={false} />
+    </span>
   );
 }

@@ -1,10 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ping, signIn, toEmail, type User } from './api';
 import { saveSettings, type Settings } from './store';
-import { Orb, Brand } from './Orb';
+import { Orb, Brand, Wordmark } from './Orb';
 import { Eye, Lock, Book, Image, Gear } from './icons';
+import { ThemeSwitch, type ThemePref } from './theme';
 
-export function Login({ settings, onSettings, onLogin }: {
+export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
+  theme: ThemePref;
+  onTheme: (t: ThemePref) => void;
   settings: Settings;
   onSettings: (s: Settings) => void;
   onLogin: (u: User, remember: boolean) => void;
@@ -50,11 +53,14 @@ export function Login({ settings, onSettings, onLogin }: {
       <div className="window login">
         <header className="login-top">
           <Brand sub="ICONNEX WORLD" />
+          <div className="right">
+          <ThemeSwitch pref={theme} onChange={onTheme} />
           <button className="pill" onClick={() => setEditing((v) => !v)} aria-expanded={editing}>
             <span className={'dot ' + (online ? 'ok' : online === false ? 'bad' : '')} />
             {online === null ? 'กำลังเช็คเซิร์ฟเวอร์…' : online ? `เชื่อมต่อ ${host} แล้ว` : `ติดต่อ ${host} ไม่ได้`}
             <Gear size={13} />
           </button>
+          </div>
         </header>
 
         {editing && (
@@ -96,6 +102,7 @@ export function Login({ settings, onSettings, onLogin }: {
           </div>
         </div>
         <p className="muted small center">ยังไม่มีบัญชี? ติดต่อผู้ดูแลระบบเพื่อขอสิทธิ์ใช้งาน · เวอร์ชัน 0.1</p>
+        <div className="login-foot"><span>ใช้ภายใน</span><Wordmark /></div>
       </div>
     </div>
   );

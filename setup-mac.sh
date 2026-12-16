@@ -130,8 +130,9 @@ if [ -z "${MODELS:-}" ]; then
   if   [ "$RAM_GB" -le 8 ] && [ "${MODEL_SET:-single}" = "single" ]; then
     # เครื่อง 8 GB: โมเดลเดียวทำทุกอย่าง (ไทย/อังกฤษ/อ่านรูป) ~3.4 GB + bge-m3 ~1.2 GB
     # รวม Open WebUI + macOS แล้วไม่เกิน 8 GB และไม่ต้องสลับโมเดลเข้าออก RAM
-    # OCR สแกนเอกสาร: server/ocr.sh จะโหลด typhoon-ocr เองตอนใช้ครั้งแรก
-    MODELS="qwen3.5:4b"
+    # + Typhoon OCR สำหรับเอกสารสแกน: แอปเรียกใช้เองตอนแนบ PDF สแกน/รูปเอกสาร
+    #   Ollama จะเอา qwen ออกจาก RAM ชั่วคราวระหว่าง OCR แล้วโหลดกลับ (RAM ไม่เกิน 8 GB)
+    MODELS="qwen3.5:4b $OCR"
   elif [ "$RAM_GB" -le 8 ]; then MODELS="scb10x/typhoon2.1-gemma3-4b gemma3:4b $OCR"
   elif [ "$RAM_GB" -le 16 ]; then MODELS="scb10x/typhoon2.1-gemma3-12b gemma3:4b $OCR"
   elif [ "$RAM_GB" -le 24 ]; then MODELS="scb10x/typhoon2.1-gemma3-12b gemma3:12b $OCR"

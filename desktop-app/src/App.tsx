@@ -10,15 +10,18 @@ import { Composer, type Attachments } from './Composer';
 import { AssistantMessage, UserMessage } from './Message';
 import { Brand, Orb } from './Orb';
 import { Admin } from './Admin';
+import { ThemeSwitch, useTheme, type ThemePref } from './theme';
+import * as ocr from './ocr';
 import { Gear, Logout, Plus, Search } from './icons';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [user, setUser] = useState<User | null>(loadSession);
+  const [theme, setTheme] = useTheme();
   if (!user) {
-    return <Login settings={settings} onSettings={setSettings} onLogin={(u, remember) => { saveSession(u, remember); setUser(u); }} />;
+    return <Login theme={theme} onTheme={setTheme} settings={settings} onSettings={setSettings} onLogin={(u, remember) => { saveSession(u, remember); setUser(u); }} />;
   }
-  return <Workspace key={user.id} settings={settings} user={user} onLogout={() => { clearSession(); setUser(null); }} />;
+  return <Workspace key={user.id} theme={theme} onTheme={setTheme} settings={settings} user={user} onLogout={() => { clearSession(); setUser(null); }} />;
 }
 
 const SUGGESTIONS = [
@@ -41,7 +44,9 @@ function greeting() {
   return h < 12 ? 'สวัสดีตอนเช้า' : h < 17 ? 'สวัสดีตอนบ่าย' : 'สวัสดีตอนเย็น';
 }
 
-function Workspace({ settings, user, onLogout }: { settings: Settings; user: User; onLogout: () => void }) {
+function Workspace({ settings, user, onLogout, theme, onTheme }: {
+  settings: Settings; user: User; onLogout: () => void; theme: ThemePref; onTheme: (t: ThemePref) => void;
+}) {
   const base = settings.server;
   const [models, setModels] = useState<Model[]>([]);
   const [modelId, setModelId] = useState(() => localStorage.getItem('icn.model') || '');
@@ -57,6 +62,8 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
   const [err, setErr] = useState('');
   const [prefill, setPrefill] = useState<{ text: string; n: number }>();
   const abort = useRef<AbortController | null>(null);
+  const [ocrModel, setOcrModel] = useState<Model | null>(null);
+  const scans = useRef(new Map<string, File[]>()); // PDF สแกนที่รอ OCR (ต่อข้อความ)
   const scroller = useRef<HTMLDivElement>(null);
 
   const current = chats.find((c) => c.id === currentId) ?? null;
@@ -64,8 +71,10 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
   // โหลดรายชื่อผู้ช่วย — token หมดอายุ (401) ให้กลับไปหน้า login
   useEffect(() => {
     api.listModels(base, user.token).then((ms) => {
-      setModels(ms);
-      setModelId((id) => (ms.some((m) => m.id === id) ? id : ms[0]?.id ?? ''));
+      const chat = ms.filter((m) => m.kind !== 'ocr');
+      setModels(chat);
+      setOcrModel(ms.find((m) => m.kind === 'ocr') ?? null);
+      setModelId((id) => (chat.some((m) => m.id === id) ? id : chat[0]?.id ?? ''));
     }).catch((e: api.ApiError) => { if (e.status === 401) onLogout(); else setErr(e.message); });
   }, [base, user.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -105,11 +114,18 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
     const chatId = chat.id;
     setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, updated: Date.now(), messages: convo } : c)));
 
-    // อัปโหลดไฟล์ก่อน (Open WebUI ดึงข้อความจาก PDF / Word / Excel ให้เอง)
-    if (att.files.length) {
+    // PDF ที่เป็นภาพสแกน → เก็บไว้ให้ Typhoon OCR อ่านก่อน (ไฟล์อื่น Open WebUI ดึงข้อความให้เอง)
+    const normal: File[] = [];
+    const scanned: File[] = [];
+    for (const f of att.files) {
+      const isScan = !!ocrModel && ocr.isPdf(f) && await ocr.isScannedPdf(f).catch(() => false);
+      (isScan ? scanned : normal).push(f);
+    }
+    if (scanned.length) scans.current.set(userMsg.id, scanned);
+    if (normal.length) {
       try {
-        const up = await Promise.all(att.files.map((f) => api.uploadFile(base, user.token, f)));
-        userMsg.files = up.map((u, i) => ({ id: u.id, name: att.files[i].name }));
+        const up = await Promise.all(normal.map((f) => api.uploadFile(base, user.token, f)));
+        userMsg.files = [...up.map((u, i) => ({ id: u.id, name: normal[i].name })), ...scanned.map((f) => ({ id: '', name: f.name }))];
         patchMsg(chatId, userMsg.id, (m) => ({ ...m, files: userMsg.files }));
       } catch (e) {
         setErr('อัปโหลดไฟล์ไม่สำเร็จ: ' + (e as Error).message);
@@ -119,31 +135,84 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
     await answer(chatId, convo);
   }
 
-  /** เลือกผู้ช่วยตามโหมด แล้วส่งคำถาม (แนบรูป + โหมดอัตโนมัติ = ให้ตัวอ่านรูปอธิบายก่อน แล้วให้ตัวภาษาไทยตอบ) */
+  /** เลือกผู้ช่วยตามงาน แล้วส่งคำถาม
+   *  - PDF สแกน → Typhoon OCR อ่านทีละหน้า → เก็บเป็นไฟล์ข้อความ → ผู้ช่วยหลักตอบ
+   *  - รูป + ถามหาข้อความ (ใบเสร็จ/เอกสาร/ตาราง) → Typhoon OCR อ่าน → ผู้ช่วยหลักตอบ
+   *  - รูปทั่วไป (โหมดอัตโนมัติ) → ตัวอ่านรูปอธิบายก่อน แล้วให้ตัวภาษาไทยตอบ
+   *  Ollama สลับโมเดลเข้าออก RAM ให้เอง — ไม่มีสองตัวใหญ่อยู่พร้อมกัน */
   async function answer(chatId: string, convo: ChatMsg[]) {
     const last = convo[convo.length - 1];
     const picked = models.find((m) => m.id === modelId) ?? models[0];
     const visionModel = picked.vision ? picked : models.find((m) => m.vision);
     const textModel = picked.vision ? (models.find((m) => !m.vision) ?? picked) : picked;
     const hasImg = !!last.images?.length;
-    const twoStep = auto && hasImg && !!visionModel && visionModel.id !== textModel.id;
-    const target = hasImg && !twoStep ? (visionModel ?? picked) : auto ? textModel : picked;
+    const pendingScans = scans.current.get(last.id) ?? [];
+    const ocrImg = auto && hasImg && !!ocrModel && ocr.WANTS_TEXT.test(last.text);
+    const twoStep = auto && hasImg && !ocrImg && !!visionModel && visionModel.id !== textModel.id;
+    const target = hasImg && !twoStep && !ocrImg ? (visionModel ?? picked) : auto ? textModel : picked;
 
     const steps: string[] = [];
-    if (last.files?.length) steps.push(`อ่านไฟล์ ${last.files.map((f) => f.name).join(', ')}`);
-    if (twoStep) steps.push(`ให้ ${visionModel!.name} อ่านรูปที่แนบ`);
-    if (steps.length) steps.push(`เรียบเรียงคำตอบด้วย ${target.name}`);
+    const readable = last.files?.filter((f) => f.id) ?? [];
+    if (readable.length) steps.push(`อ่านไฟล์ ${readable.map((f) => f.name).join(', ')}`);
+    const finalStep = `เรียบเรียงคำตอบด้วย ${target.name}`;
+    const willPre = pendingScans.length > 0 || ocrImg || twoStep;
 
-    const ai: ChatMsg = { id: uid(), role: 'assistant', text: '', model: target.id, modelName: target.name, steps: twoStep ? steps.slice(0, -1) : steps };
+    const ai: ChatMsg = { id: uid(), role: 'assistant', text: '', model: target.id, modelName: target.name, steps: willPre ? [...steps] : steps.length ? [...steps, finalStep] : [] };
     setChats((cs) => cs.map((c) => (c.id === chatId ? { ...c, messages: [...convo, ai] } : c)));
     setBusy(true);
     const ctrl = new AbortController();
     abort.current = ctrl;
+    const step = (s: string, replaceLast = false) => {
+      if (replaceLast) steps[steps.length - 1] = s; else steps.push(s);
+      patchMsg(chatId, ai.id, (m) => ({ ...m, steps: [...steps] }));
+    };
+    const runOcr = async (image: string) => {
+      let out = '';
+      await api.streamChat(base, user.token, {
+        model: ocrModel!.id,
+        messages: [{ role: 'user', content: [{ type: 'text', text: ocr.OCR_PROMPT }, { type: 'image_url', image_url: { url: image } }] }],
+        params: ocr.OCR_PARAMS,
+      }, { onDelta: (t) => { out += t; } }, ctrl.signal);
+      return out;
+    };
 
     try {
       let question = last.text || 'ช่วยอธิบายสิ่งที่แนบมา';
       let images = hasImg ? last.images! : [];
+
+      // 1) PDF สแกน: แปลงเป็นรูปทีละหน้า → OCR → อัปโหลดเป็นไฟล์ .md (คำถามต่อไปในแชตนี้ใช้ได้ด้วย)
+      for (const f of pendingScans) {
+        step(`แปลงหน้าเอกสาร ${f.name}`);
+        const { images: pages, total } = await ocr.pdfToImages(f);
+        const texts: string[] = [];
+        for (let i = 0; i < pages.length; i++) {
+          step(`${ocrModel!.name} อ่าน ${f.name} หน้า ${i + 1}/${pages.length}`, true);
+          texts.push(await runOcr(pages[i]));
+          if (ctrl.signal.aborted) return;
+        }
+        const md = new File([ocr.joinPages(f.name, texts, total)], f.name.replace(/\.pdf$/i, '') + ' (OCR).md', { type: 'text/markdown' });
+        const up = await api.uploadFile(base, user.token, md);
+        step(`${ocrModel!.name} อ่าน ${f.name} แล้ว ${pages.length} หน้า`, true);
+        const files = (last.files ?? []).map((x) => (x.name === f.name && !x.id ? { id: up.id, name: f.name } : x));
+        last.files = files;
+        patchMsg(chatId, last.id, (m) => ({ ...m, files }));
+      }
+      scans.current.delete(last.id);
+
+      // 2) รูปเอกสาร: OCR แทนตัวอ่านรูป ได้ตัวหนังสือครบกว่า
+      if (ocrImg) {
+        const texts: string[] = [];
+        for (let i = 0; i < images.length; i++) {
+          step(`${ocrModel!.name} อ่านข้อความในรูป ${images.length > 1 ? `${i + 1}/${images.length}` : ''}`.trim(), i > 0);
+          texts.push(await runOcr(await ocr.shrinkImage(images[i])));
+          if (ctrl.signal.aborted) return;
+        }
+        question = `${question}\n\n[ข้อความจากรูปที่แนบ (OCR)]\n${texts.join('\n\n---\n\n')}`;
+        images = [];
+      }
+
       if (twoStep) {
+        step(`ให้ ${visionModel!.name} อ่านรูปที่แนบ`);
         let desc = '';
         await api.streamChat(base, user.token, {
           model: visionModel!.id,
@@ -152,8 +221,8 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
         if (ctrl.signal.aborted) return;
         question = `${question}\n\n[รายละเอียดจากรูปที่แนบ]\n${desc}`;
         images = [];
-        patchMsg(chatId, ai.id, (m) => ({ ...m, steps }));
       }
+      if (willPre) step(finalStep);
 
       const history: ApiMessage[] = convo.slice(-HISTORY_LIMIT, -1).filter((m) => m.text && !m.error)
         .map((m) => ({ role: m.role, content: m.text }));
@@ -233,7 +302,7 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
               <div key={k}>
                 <div className="hist-label">{k === 'today' ? 'วันนี้' : 'ก่อนหน้า'}</div>
                 {list[k].map((c) => (
-                  <button key={c.id} className={'hist' + (c.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(c.id); setView('chat'); }} title={c.title}>
+                  <button key={c.id} className={'hist' + (view === 'chat' && c.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(c.id); setView('chat'); }} title={c.title}>
                     {c.title}{c.temp && <span className="temp-tag">ชั่วคราว</span>}
                   </button>
                 ))}
@@ -245,6 +314,7 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
             <span className={'dot ' + (online ? 'ok' : 'bad')} />
             <span>{online ? `เซิร์ฟเวอร์ ${host} ออนไลน์` : `ติดต่อ ${host} ไม่ได้`}</span>
           </div>
+          <div className="theme-row"><span>ธีม</span><ThemeSwitch pref={theme} onChange={onTheme} /></div>
           <div className="profile">
             <div className="avatar">{initial(user.name)}</div>
             <div className="col grow"><b>{user.name}</b><small>{roleLabel}</small></div>
@@ -255,9 +325,9 @@ function Workspace({ settings, user, onLogout }: { settings: Settings; user: Use
         <main className="main">
           {err && <div className="banner" role="alert">{err}<button className="link" onClick={() => setErr('')}>ปิด</button></div>}
           {view === 'admin' && isAdmin ? (
-            <Admin base={base} user={user} domain={settings.domain} models={models} online={online} />
+            <Admin base={base} user={user} domain={settings.domain} models={ocrModel ? [...models, ocrModel] : models} online={online} />
           ) : !current || current.messages.length === 0 ? (
-            <div className="home">
+            <div className="home" key={'home-' + (currentId ?? 'new')}>
               <Orb size={112} />
               <h1>{greeting()} คุณ{firstName}</h1>
               <p className="muted">ถามเรื่องงาน ข้อมูลบริษัท หรือแนบรูป/เอกสารให้ช่วยอ่าน</p>

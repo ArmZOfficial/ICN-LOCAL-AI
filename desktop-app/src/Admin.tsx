@@ -78,7 +78,7 @@ export function Admin({ base, user, domain, models, online }: { base: string; us
       </div>
       {msg && <div className={msg.ok ? 'toast ok' : 'toast bad'} role="status">{msg.text}</div>}
 
-      <div className="admin-body">
+      <div className="admin-body" key={tab}>
         {tab === 'overview' && (
           <Overview online={online} users={users} pending={pending.length} kbs={kbs} openFb={openFb.length} models={models} go={setTab} />
         )}

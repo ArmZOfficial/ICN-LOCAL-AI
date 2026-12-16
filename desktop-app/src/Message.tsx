@@ -59,7 +59,7 @@ export function AssistantMessage({ m, streaming, onVote, onRetry, onReport }: {
           </>
         )}
         {thinking && <div className="typing"><span /><span /><span /></div>}
-        {m.text && <Markdown text={m.text} />}
+        {m.text && <div className={streaming ? 'streaming' : undefined}><Markdown text={m.text} /></div>}
         {m.error && <div className="error">{m.error}</div>}
         {m.sources && m.sources.length > 0 && (
           <div className="sources">

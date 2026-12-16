@@ -41,10 +41,12 @@ const readBody = (req) => new Promise((ok) => { const c = []; req.on('data', (d)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const auth = (req) => tokens.get((req.headers.authorization ?? '').replace(/^Bearer /, ''));
 
-function answerFor(model, msgs, files) {
+function answerFor(model, msgs, attached) {
   const last = msgs[msgs.length - 1];
   const text = typeof last.content === 'string' ? last.content : last.content.map((p) => p.text ?? '').join(' ');
   const hasImg = typeof last.content !== 'string' && last.content.some((p) => p.type === 'image_url');
+  if (/ocr/i.test(model)) return '# ใบเสนอราคา\n\nบริษัท ตัวอย่าง จำกัด  เลขที่ QT-2026-118\n\n<table><tr><th>รายการ</th><th>จำนวน</th><th>ราคา</th></tr><tr><td>แพ็กเกจโฆษณา Starter</td><td>1</td><td>12,000</td></tr><tr><td>ออกแบบภาพ 10 ชิ้น</td><td>1</td><td>4,500</td></tr></table>\n\nรวมทั้งสิ้น 16,500 บาท';
+  if (text.includes('[ข้อความจากรูปที่แนบ (OCR)]') || attached?.some((f) => files.get(f.id)?.filename?.endsWith('(OCR).md'))) return 'จากเอกสารที่สแกนมา เป็น **ใบเสนอราคาเลขที่ QT-2026-118**\n\n| รายการ | ราคา |\n|---|---|\n| แพ็กเกจโฆษณา Starter | 12,000 |\n| ออกแบบภาพ 10 ชิ้น | 4,500 |\n\n**ยอดรวม 16,500 บาท**';
   if (text.startsWith('อธิบายทุกอย่างที่เห็นในรูปนี้')) return 'รูปเป็นใบเสนอราคา มีโลโก้บริษัทด้านบน ตารางรายการ 3 บรรทัด และยอดรวมด้านล่าง';
   if (hasImg) return `(${model}) จากรูปที่แนบ เห็นเป็นเอกสาร มีตารางและตัวเลขยอดรวม — นี่คือคำตอบจำลองจาก mock server`;
   const lines = [
@@ -55,7 +57,7 @@ function answerFor(model, msgs, files) {
     '- ติดต่อฝ่ายขายได้ที่ **[ชื่อ · เบอร์โทร]**',
   ];
   if (text.includes('[รายละเอียดจากรูปที่แนบ]')) lines.push('', 'และจากรูปที่แนบ เอกสารนี้เป็นใบเสนอราคา ยอดรวมอยู่ด้านล่างของตาราง');
-  if (files?.length) lines.push('', `อ่านไฟล์แนบแล้ว ${files.length} ไฟล์`);
+  if (attached?.length) lines.push('', `อ่านไฟล์แนบแล้ว ${attached.length} ไฟล์`);
   lines.push('', '| รายการ | รายละเอียด |', '|---|---|', '| ระยะเวลา | 30 วัน |', '| รวมโฆษณา | 2 แคมเปญ |');
   return lines.join('\n');
 }
