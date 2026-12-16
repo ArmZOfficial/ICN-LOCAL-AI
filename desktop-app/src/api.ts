@@ -7,7 +7,7 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 const http: typeof fetch = isTauri ? (tauriFetch as typeof fetch) : window.fetch.bind(window);
 
 export interface User { id: string; name: string; email: string; role: string; token: string }
-export interface Model { id: string; name: string; desc: string; vision: boolean; kind: 'chat' | 'vision' | 'ocr' }
+export interface Model { id: string; name: string; desc: string; vision: boolean; kind: 'chat' | 'vision' | 'ocr'; suggestions?: string[] }
 export type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
 export interface ApiMessage { role: 'system' | 'user' | 'assistant'; content: string | Part[] }
 
@@ -17,8 +17,30 @@ export class ApiError extends Error {
 
 /** เติม @โดเมน ถ้าผู้ใช้พิมพ์แค่ชื่อ (Open WebUI ใช้อีเมลเป็นชื่อบัญชี) */
 export function toEmail(login: string, domain: string): string {
-  const v = login.trim();
+  const v = login.trim().toLowerCase();
   return v.includes('@') ? v : `${v}@${domain}`;
+}
+
+/** แสดงเป็นชื่อผู้ใช้สั้นๆ ถ้าเป็นอีเมลในโดเมนบริษัท (somchai@icn.local → somchai) */
+export function loginName(email: string, domain: string): string {
+  return email.toLowerCase().endsWith('@' + domain.toLowerCase()) ? email.slice(0, -(domain.length + 1)) : email;
+}
+
+/** รหัสชั่วคราวที่ผู้ดูแลออกให้ — เข้าด้วยรหัสแบบนี้ แอปจะพาไปตั้งรหัสใหม่ก่อนใช้งาน */
+export const TEMP_PASSWORD = /^ICN-[A-Za-z0-9]{6}$/;
+
+/** สุ่มรหัสชั่วคราว เช่น ICN-A23dKx (ไม่มีตัวที่สับสนง่าย 0 O 1 l I) */
+export function tempPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  const pick = () => {
+    const buf = new Uint8Array(1);
+    do crypto.getRandomValues(buf); while (buf[0] >= 256 - (256 % chars.length)); // ไม่ให้บางตัวออกบ่อยกว่า
+    return chars[buf[0] % chars.length];
+  };
+  for (;;) {
+    const s = Array.from({ length: 6 }, pick).join('');
+    if (/[A-Z]/.test(s) && /[a-z]/.test(s) && /[2-9]/.test(s)) return 'ICN-' + s;
+  }
 }
 
 async function call<T>(base: string, path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
@@ -52,6 +74,11 @@ export async function signIn(base: string, email: string, password: string): Pro
   return { id: r.id, name: r.name, email: r.email, role: r.role, token: r.token };
 }
 
+/** พนักงานเปลี่ยนรหัสของตัวเอง */
+export async function changePassword(base: string, token: string, password: string, newPassword: string): Promise<void> {
+  await call(base, '/api/v1/auths/update/password', { method: 'POST', token, body: JSON.stringify({ password, new_password: newPassword }) });
+}
+
 export async function me(base: string, token: string): Promise<Omit<User, 'token'>> {
   return call(base, '/api/v1/auths/', { token });
 }
@@ -60,7 +87,7 @@ const HIDDEN = /(embed|bge|rerank)/i;
 const OCR = /ocr/i; // Typhoon OCR: ไม่ขึ้นในเมนู แอปเรียกใช้เองตอนแนบเอกสารสแกน
 const VISION = /(gemma3|gemma4|qwen3\.5|qwen2\.5vl|llava|vision|-vl)/i;
 
-interface RawModel { id: string; name?: string; info?: { meta?: { description?: string; capabilities?: { vision?: boolean } } } }
+interface RawModel { id: string; name?: string; info?: { meta?: { description?: string; capabilities?: { vision?: boolean }; suggestion_prompts?: { content?: string }[] | null } } }
 
 export async function listModels(base: string, token: string): Promise<Model[]> {
   const r = await call<{ data: RawModel[] }>(base, '/api/models', { token });
@@ -72,7 +99,8 @@ export async function listModels(base: string, token: string): Promise<Model[]> 
       const vision = m.info?.meta?.capabilities?.vision ?? (!thai && VISION.test(m.id));
       const desc = m.info?.meta?.description
         || (thai ? 'ถามตอบภาษาไทย' : vision ? 'อ่านรูปภาพ สกรีนช็อต เอกสาร' : 'ถามตอบทั่วไป');
-      return { id: m.id, name: m.name || m.id, desc, vision, kind: thai || !vision ? 'chat' : 'vision' } as Model;
+      const suggestions = (m.info?.meta?.suggestion_prompts ?? []).map((p) => p.content?.trim() ?? '').filter(Boolean);
+      return { id: m.id, name: m.name || m.id, desc, vision, kind: thai || !vision ? 'chat' : 'vision', suggestions } as Model;
     })
     // ผู้ช่วยที่ผู้ดูแลสร้างเอง (มีคำอธิบาย) ขึ้นก่อน
     .sort((a, b) => Number(/ICONNEX/i.test(b.name)) - Number(/ICONNEX/i.test(a.name)));
@@ -219,4 +247,42 @@ export async function updateFeedback(base: string, token: string, f: Feedback) {
 }
 export async function deleteFeedback(base: string, token: string, id: string) {
   return call(base, `/api/v1/evaluations/feedback/${encodeURIComponent(id)}`, { method: 'DELETE', token });
+}
+
+// ---------- แชตบนเซิร์ฟเวอร์ (ใช้เรียนรู้คำถามของคนในบริษัท) ----------
+
+export interface ServerChatMessage { id: string; role: 'user' | 'assistant'; content: string; timestamp: number; model?: string }
+
+/** บันทึก/อัปเดตแชตไว้ที่ Open WebUI (รูปแบบเดียวกับหน้าเว็บ Open WebUI — เปิดดูในนั้นได้ด้วย) คืน id บนเซิร์ฟเวอร์ */
+export async function saveServerChat(base: string, token: string, serverId: string | undefined,
+  c: { title: string; model?: string; messages: ServerChatMessage[] }): Promise<string> {
+  const map: Record<string, unknown> = {};
+  c.messages.forEach((m, i) => {
+    map[m.id] = { ...m, parentId: i ? c.messages[i - 1].id : null, childrenIds: c.messages[i + 1] ? [c.messages[i + 1].id] : [], models: c.model ? [c.model] : [] };
+  });
+  const chat = {
+    title: c.title, models: c.model ? [c.model] : [], messages: c.messages,
+    history: { messages: map, currentId: c.messages[c.messages.length - 1]?.id ?? null },
+    timestamp: Date.now(),
+  };
+  const r = await call<{ id: string }>(base, serverId ? `/api/v1/chats/${serverId}` : '/api/v1/chats/new', { method: 'POST', token, body: JSON.stringify({ chat }) });
+  return r.id;
+}
+
+export interface AdminChat { id: string; user_id: string; updated_at: number; chat: { messages?: { role: string; content: unknown; timestamp?: number }[] } }
+/** แชตของทุกคน (เฉพาะผู้ดูแล) */
+export const adminAllChats = (base: string, token: string) => call<AdminChat[]>(base, '/api/v1/chats/all/db', { token });
+
+// ---------- คำถามแนะนำ (เก็บใน suggestion_prompts ของผู้ช่วย — พนักงานทุกคนเห็น) ----------
+
+export interface WorkspaceModel { id: string; name: string; base_model_id?: string | null; meta: Record<string, unknown> & { suggestion_prompts?: { content: string; title?: string[] }[] | null; icn_answered?: string[] }; params: Record<string, unknown>; access_grants?: unknown[]; is_active?: boolean }
+
+/** ผู้ช่วยที่สร้างใน Workspace (เช่น ผู้ช่วย ICONNEX) — โมเดลพื้นฐานจาก Ollama คืน null */
+export async function getWorkspaceModel(base: string, token: string, id: string): Promise<WorkspaceModel | null> {
+  try { return await call<WorkspaceModel | null>(base, `/api/v1/models/model?id=${encodeURIComponent(id)}`, { token }); }
+  catch (e) { if (e instanceof ApiError && (e.status === 401 || e.status === 404)) return null; throw e; }
+}
+export async function updateWorkspaceModel(base: string, token: string, m: WorkspaceModel): Promise<void> {
+  const { id, name, base_model_id, meta, params, access_grants, is_active } = m;
+  await call(base, '/api/v1/models/model/update', { method: 'POST', token, body: JSON.stringify({ id, name, base_model_id, meta, params, access_grants, is_active }) });
 }

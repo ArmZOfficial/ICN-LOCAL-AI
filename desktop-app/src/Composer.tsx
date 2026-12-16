@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { Model } from './api';
+import { guess } from './questions';
 import { ArrowUp, Book, Check, Chevron, Clip, Doc, Search, Sparkle, Stop, X } from './icons';
 
 export interface Attachments { images: string[]; files: File[] }
@@ -8,12 +9,13 @@ const readAsDataURL = (f: File) => new Promise<string>((ok, bad) => {
   const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = bad; r.readAsDataURL(f);
 });
 
-export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp, busy, onSend, onStop, compact, prefill }: {
+export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp, busy, onSend, onStop, compact, prefill, hints = [] }: {
   models: Model[]; modelId: string; onModel: (id: string) => void;
   auto: boolean; onAuto: (v: boolean) => void;
   temp: boolean; onTemp: (v: boolean) => void;
   busy: boolean; compact?: boolean; prefill?: { text: string; n: number };
   onSend: (text: string, a: Attachments) => void; onStop: () => void;
+  hints?: string[]; // คำถามที่คนในบริษัทถามบ่อย + ที่ตัวเองเคยถาม — ไว้เดาตอนพิมพ์
 }) {
   const [text, setText] = useState('');
   const [images, setImages] = useState<string[]>([]);
@@ -24,6 +26,11 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
   const fileIn = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const cur = models.find((m) => m.id === modelId);
+  const [hi, setHi] = useState(-1);          // ตัวเลือกที่เลือกด้วยลูกศร
+  const [hideGuess, setHideGuess] = useState(false);
+  const guesses = useMemo(() => (hideGuess || text.includes('\n') ? [] : guess(text, hints)), [text, hints, hideGuess]);
+  useEffect(() => { setHi(-1); }, [guesses]);
+  const pickGuess = (g: string) => { setText(g); setHideGuess(true); ta.current?.focus(); };
 
   useEffect(() => { if (prefill) { setText(prefill.text); ta.current?.focus(); } }, [prefill]);
   useEffect(() => {
@@ -55,6 +62,12 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
+    if (guesses.length && !e.nativeEvent.isComposing) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); setHi((i) => (i + 1) % guesses.length); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setHi((i) => (i <= 0 ? guesses.length - 1 : i - 1)); return; }
+      if (e.key === 'Tab' || (e.key === 'Enter' && hi >= 0)) { e.preventDefault(); pickGuess(guesses[Math.max(hi, 0)]); return; }
+      if (e.key === 'Escape') { setHideGuess(true); return; }
+    }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(); }
   }
 
@@ -83,7 +96,16 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
           </div>
         )}
         <label htmlFor="ask" className="sr-only">ข้อความถึงผู้ช่วย</label>
-        <textarea id="ask" ref={ta} rows={1} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
+        {guesses.length > 0 && (
+          <div className="guess" role="listbox" aria-label="คำถามที่คล้ายกัน">
+            <span className="guess-label">คนในบริษัทถามแบบนี้ · Tab เลือก</span>
+            {guesses.map((g, i) => (
+              <button key={g} role="option" aria-selected={i === hi} className={'guess-item' + (i === hi ? ' on' : '')}
+                onMouseDown={(e) => e.preventDefault()} onClick={() => pickGuess(g)}><Search size={13} />{g}</button>
+            ))}
+          </div>
+        )}
+        <textarea id="ask" ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); setHideGuess(false); }} onKeyDown={onKey}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
           placeholder={compact ? 'ถามต่อ...' : 'ถามอะไรก็ได้เกี่ยวกับบริษัท หรือแนบรูป/ไฟล์...'} />
         <div className="tool-row">

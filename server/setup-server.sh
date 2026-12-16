@@ -171,6 +171,7 @@ $ADMIN_ENV
     <key>RAG_EMBEDDING_MODEL</key><string>bge-m3</string>
     <key>RAG_OLLAMA_BASE_URL</key><string>http://127.0.0.1:11434</string>
     <key>ENABLE_OPENAI_API</key><string>false</string>
+    <key>OFFLINE_MODE</key><string>true</string>
     <key>SCARF_NO_ANALYTICS</key><string>true</string>
     <key>DO_NOT_TRACK</key><string>true</string>
     <key>ANONYMIZED_TELEMETRY</key><string>false</string>

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ping, signIn, toEmail, type User } from './api';
+import { ping, signIn, toEmail, TEMP_PASSWORD, type User } from './api';
 import { saveSettings, type Settings } from './store';
 import { Orb, Brand, Wordmark } from './Orb';
 import { Eye, Lock, Book, Image, Gear } from './icons';
@@ -10,7 +10,7 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
   onTheme: (t: ThemePref) => void;
   settings: Settings;
   onSettings: (s: Settings) => void;
-  onLogin: (u: User, remember: boolean) => void;
+  onLogin: (u: User, remember: boolean, tempPw?: string) => void;
 }) {
   const [login, setLogin] = useState('');
   const [pw, setPw] = useState('');
@@ -35,7 +35,7 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
     setBusy(true); setErr('');
     try {
       const u = await signIn(settings.server, toEmail(login, settings.domain), pw);
-      onLogin(u, remember);
+      onLogin(u, remember, TEMP_PASSWORD.test(pw) ? pw : undefined);
     } catch (e) {
       setErr((e as Error).message);
     } finally { setBusy(false); }

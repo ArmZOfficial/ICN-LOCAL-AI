@@ -10,6 +10,7 @@ import { Composer, type Attachments } from './Composer';
 import { AssistantMessage, UserMessage } from './Message';
 import { Brand, Orb } from './Orb';
 import { Admin } from './Admin';
+import { FirstPassword } from './FirstPassword';
 import { ThemeSwitch, useTheme, type ThemePref } from './theme';
 import * as ocr from './ocr';
 import { Gear, Logout, Plus, Search } from './icons';
@@ -18,8 +19,16 @@ export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [user, setUser] = useState<User | null>(loadSession);
   const [theme, setTheme] = useTheme();
+  // เข้าด้วยรหัสชั่วคราว ICN-xxxxxx → ต้องตั้งรหัสใหม่ก่อน (ยังไม่จำการเข้าระบบไว้จนกว่าจะตั้งเสร็จ)
+  const [firstLogin, setFirstLogin] = useState<{ user: User; remember: boolean; tempPw: string } | null>(null);
+  if (firstLogin) {
+    return <FirstPassword base={settings.server} user={firstLogin.user} tempPw={firstLogin.tempPw}
+      onDone={() => { saveSession(firstLogin.user, firstLogin.remember); setUser(firstLogin.user); setFirstLogin(null); }}
+      onCancel={() => setFirstLogin(null)} />;
+  }
   if (!user) {
-    return <Login theme={theme} onTheme={setTheme} settings={settings} onSettings={setSettings} onLogin={(u, remember) => { saveSession(u, remember); setUser(u); }} />;
+    return <Login theme={theme} onTheme={setTheme} settings={settings} onSettings={setSettings}
+      onLogin={(u, remember, tempPw) => { if (tempPw) setFirstLogin({ user: u, remember, tempPw }); else { saveSession(u, remember); setUser(u); } }} />;
   }
   return <Workspace key={user.id} theme={theme} onTheme={setTheme} settings={settings} user={user} onLogout={() => { clearSession(); setUser(null); }} />;
 }
@@ -64,6 +73,24 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
   const abort = useRef<AbortController | null>(null);
   const [ocrModel, setOcrModel] = useState<Model | null>(null);
   const scans = useRef(new Map<string, File[]>()); // PDF สแกนที่รอ OCR (ต่อข้อความ)
+  const dirty = useRef(new Set<string>()); // แชตที่ต้องบันทึกขึ้นเซิร์ฟเวอร์
+
+  // บันทึกแชตไว้ที่เซิร์ฟเวอร์บริษัทหลังตอบเสร็จ (แชตชั่วคราวไม่บันทึก) — ผู้ดูแลใช้ดูว่าคนในบริษัทถามอะไรบ่อย
+  useEffect(() => {
+    if (busy || !dirty.current.size) return;
+    const ids = [...dirty.current]; dirty.current.clear();
+    for (const id of ids) {
+      const c = chats.find((x) => x.id === id);
+      if (!c || c.temp) continue;
+      const messages = c.messages.filter((m) => m.text && !m.error).map((m) => ({
+        id: m.id, role: m.role, content: m.text, timestamp: Math.floor(c.updated / 1000), ...(m.model ? { model: m.model } : {}),
+      }));
+      if (!messages.length) continue;
+      api.saveServerChat(base, user.token, c.serverId, { title: c.title, model: messages.find((m) => m.model)?.model, messages })
+        .then((sid) => { if (sid !== c.serverId) setChats((cs) => cs.map((x) => (x.id === id ? { ...x, serverId: sid } : x))); })
+        .catch(() => { /* ไม่มีเน็ตถึงเซิร์ฟเวอร์ก็ไม่เป็นไร แชตยังอยู่ในเครื่อง */ });
+    }
+  }, [busy, chats, base, user.token]);
   const scroller = useRef<HTMLDivElement>(null);
 
   const current = chats.find((c) => c.id === currentId) ?? null;
@@ -243,6 +270,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
       if (!ctrl.signal.aborted) patchMsg(chatId, ai.id, (m) => ({ ...m, error: (e as Error).message }));
     } finally {
       if (abort.current === ctrl) abort.current = null;
+      dirty.current.add(chatId);
       setBusy(false);
     }
   }
@@ -272,12 +300,20 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
     return { today: f.filter((c) => c.updated >= today.getTime()), older: f.filter((c) => c.updated < today.getTime()) };
   }, [chats, q]);
 
+  // คำถามที่ผู้ดูแลเลือกจากที่คนในบริษัทถามบ่อย (เก็บในผู้ช่วยบนเซิร์ฟเวอร์ ทุกคนเห็นเหมือนกัน)
+  const popular = useMemo(() => [...new Set(models.flatMap((m) => m.suggestions ?? []))], [models]);
+  // ไว้เดาคำถามตอนพิมพ์: ที่คนในบริษัทถามบ่อย + ที่ตัวเองเคยถาม
+  const hints = useMemo(() => {
+    const mine = chats.flatMap((c) => c.messages.filter((m) => m.role === 'user' && m.text).map((m) => m.text.split('\n')[0]));
+    return [...new Set([...popular, ...mine.slice(-300).reverse()])];
+  }, [popular, chats]);
+
   const firstName = user.name.split(' ')[0];
   const roleLabel = user.role === 'admin' ? 'ผู้ดูแลระบบ' : 'พนักงาน';
   const host = base ? base.replace(/^https?:\/\//, '').replace(/:\d+$/, '') : 'ทดสอบ (mock)';
 
   const composer = (compact: boolean) => (
-    <Composer models={models} modelId={modelId} onModel={setModelId} auto={auto} onAuto={setAuto}
+    <Composer models={models} modelId={modelId} onModel={setModelId} auto={auto} onAuto={setAuto} hints={hints}
       temp={current ? !!current.temp : temp} onTemp={(v) => { if (!current) setTemp(v); }}
       busy={busy} onSend={send} onStop={() => abort.current?.abort()} compact={compact} prefill={compact ? undefined : prefill} />
   );
@@ -332,8 +368,9 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
               <h1>{greeting()} คุณ{firstName}</h1>
               <p className="muted">ถามเรื่องงาน ข้อมูลบริษัท หรือแนบรูป/เอกสารให้ช่วยอ่าน</p>
               {composer(false)}
+              {popular.length > 0 && <p className="sugg-label">คนในบริษัทถามบ่อย</p>}
               <div className="suggestions">
-                {SUGGESTIONS.map((s) => <button key={s} className="sugg" onClick={() => setPrefill({ text: s, n: Date.now() })}>{s}</button>)}
+                {(popular.length ? popular.slice(0, 4) : SUGGESTIONS).map((s) => <button key={s} className="sugg" onClick={() => setPrefill({ text: s, n: Date.now() })}>{s}</button>)}
               </div>
               {temp && <p className="muted small">แชตนี้เป็นแชตชั่วคราว จะไม่ถูกบันทึกในประวัติ</p>}
             </div>

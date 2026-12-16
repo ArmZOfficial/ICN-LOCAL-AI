@@ -2,9 +2,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import { openUrl } from '@tauri-apps/plugin-opener';
 import * as api from './api';
 import type { AdminUser, Feedback, KFile, Knowledge, Model, Role, User } from './api';
-import { Book, Check, Doc, Plus, Retry, ThumbDown, X } from './icons';
+import { Book, Check, Doc, Plus, Retry, Sparkle, ThumbDown, X } from './icons';
+import { groupQuestions, type Asked, type Group } from './questions';
 
-type Tab = 'overview' | 'users' | 'knowledge' | 'feedback';
+type Tab = 'overview' | 'users' | 'questions' | 'knowledge' | 'feedback';
 const ROLE_LABEL: Record<Role, string> = { admin: 'ผู้ดูแล', user: 'พนักงาน', pending: 'รออนุมัติ' };
 
 const fmtDate = (sec?: number) => (sec ? new Date(sec * (sec > 1e12 ? 1 : 1000)).toLocaleString('th-TH', { dateStyle: 'medium', timeStyle: 'short' }) : '—');
@@ -16,11 +17,11 @@ function openExternal(url: string) {
 }
 
 /** ปุ่มที่ต้องกดสองครั้ง (ใช้กับการลบ) */
-function ConfirmButton({ label, confirm, onConfirm, className = 'btn-ghost danger' }: { label: string; confirm: string; onConfirm: () => void; className?: string }) {
+function ConfirmButton({ label, confirm, onConfirm, className = 'btn-ghost danger', armedClass = 'btn-danger' }: { label: string; confirm: string; onConfirm: () => void; className?: string; armedClass?: string }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); }, [armed]);
   return armed
-    ? <button className="btn-danger" onClick={() => { setArmed(false); onConfirm(); }}>{confirm}</button>
+    ? <button className={armedClass} onClick={() => { setArmed(false); onConfirm(); }}>{confirm}</button>
     : <button className={className} onClick={() => setArmed(true)}>{label}</button>;
 }
 
@@ -53,6 +54,7 @@ export function Admin({ base, user, domain, models, online }: { base: string; us
   const tabs: { id: Tab; label: string; badge?: number }[] = [
     { id: 'overview', label: 'ภาพรวม' },
     { id: 'users', label: 'ผู้ใช้งาน', badge: pending.length },
+    { id: 'questions', label: 'คำถามยอดฮิต' },
     { id: 'knowledge', label: 'คลังความรู้' },
     { id: 'feedback', label: 'คำตอบที่ถูกแจ้งผิด', badge: openFb.length },
   ];
@@ -83,6 +85,7 @@ export function Admin({ base, user, domain, models, online }: { base: string; us
           <Overview online={online} users={users} pending={pending.length} kbs={kbs} openFb={openFb.length} models={models} go={setTab} />
         )}
         {tab === 'users' && <Users base={base} token={t} me={user} domain={domain} users={users} reload={reload} flash={flash} fail={fail} />}
+        {tab === 'questions' && <QuestionsTab base={base} token={t} models={models} kbs={kbs} flash={flash} fail={fail} />}
         {tab === 'knowledge' && <KnowledgeTab base={base} token={t} kbs={kbs} reload={reload} flash={flash} fail={fail} />}
         {tab === 'feedback' && <FeedbackTab base={base} token={t} fbs={fbs} kbs={kbs} reload={reload} flash={flash} fail={fail} />}
       </div>
@@ -131,25 +134,29 @@ function Users({ base, token, me, domain, users, reload, flash, fail }: {
 }) {
   const [q, setQ] = useState('');
   const [adding, setAdding] = useState(false);
-  const [form, setForm] = useState({ name: '', login: '', password: '', role: 'user' as Role });
-  const [pwFor, setPwFor] = useState<string | null>(null);
-  const [newPw, setNewPw] = useState('');
+  const [form, setForm] = useState({ name: '', login: '', role: 'user' as Role });
+  const [issued, setIssued] = useState<Issued | null>(null); // รหัสชั่วคราวที่เพิ่งออกให้ (แสดงครั้งเดียว)
 
   async function add(e: FormEvent) {
     e.preventDefault();
-    if (form.password.length < 8) { flash(false, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร'); return; }
+    const login = form.login.trim().toLowerCase();
+    if (!login.includes('@') && !/^[a-z0-9._-]+$/.test(login)) { flash(false, 'ชื่อผู้ใช้ใช้ได้เฉพาะ a-z ตัวเลข จุด ขีด (ภาษาอังกฤษ)'); return; }
+    const password = api.tempPassword();
     try {
-      await api.adminAddUser(base, token, { name: form.name.trim(), email: api.toEmail(form.login, domain), password: form.password, role: form.role });
-      flash(true, `เพิ่มบัญชี ${form.name} แล้ว`);
-      setForm({ name: '', login: '', password: '', role: 'user' }); setAdding(false); reload();
+      await api.adminAddUser(base, token, { name: form.name.trim(), email: api.toEmail(login, domain), password, role: form.role });
+      setIssued({ name: form.name.trim(), login: api.loginName(api.toEmail(login, domain), domain), password, isNew: true });
+      setForm({ name: '', login: '', role: 'user' }); setAdding(false); reload();
     } catch (e) { fail(e); }
   }
   const setRole = async (u: AdminUser, role: Role) => {
     try { await api.adminUpdateUser(base, token, u.id, { role }); flash(true, `เปลี่ยน ${u.name} เป็น${ROLE_LABEL[role]}แล้ว`); reload(); } catch (e) { fail(e); }
   };
-  const setPassword = async (u: AdminUser) => {
-    if (newPw.length < 8) { flash(false, 'รหัสผ่านต้องยาวอย่างน้อย 8 ตัวอักษร'); return; }
-    try { await api.adminUpdateUser(base, token, u.id, { password: newPw }); flash(true, `ตั้งรหัสผ่านใหม่ให้ ${u.name} แล้ว`); setPwFor(null); setNewPw(''); } catch (e) { fail(e); }
+  const resetPassword = async (u: AdminUser) => {
+    const password = api.tempPassword();
+    try {
+      await api.adminUpdateUser(base, token, u.id, { password });
+      setIssued({ name: u.name, login: api.loginName(u.email, domain), password, isNew: false });
+    } catch (e) { fail(e); }
   };
   const remove = async (u: AdminUser) => {
     try { await api.adminDeleteUser(base, token, u.id); flash(true, `ลบบัญชี ${u.name} แล้ว`); reload(); } catch (e) { fail(e); }
@@ -161,32 +168,33 @@ function Users({ base, token, me, domain, users, reload, flash, fail }: {
   return (
     <div className="stack">
       <div className="toolbar">
-        <input className="input" placeholder="ค้นหาชื่อหรืออีเมล..." aria-label="ค้นหาผู้ใช้" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input className="input" placeholder="ค้นหาชื่อหรือชื่อผู้ใช้..." aria-label="ค้นหาผู้ใช้" value={q} onChange={(e) => setQ(e.target.value)} />
         <button className="btn-primary sm" onClick={() => setAdding((v) => !v)}><Plus size={15} />เพิ่มพนักงาน</button>
       </div>
+      {issued && <IssuedCard issued={issued} onClose={() => setIssued(null)} flash={flash} />}
       {adding && (
         <form className="panel form-grid" onSubmit={add}>
-          <label>ชื่อที่แสดง<input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="สมชาย ใจดี" /></label>
-          <label>ชื่อผู้ใช้<input className="input" required value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} placeholder={`somchai (จะเป็น somchai@${domain})`} /></label>
-          <label>รหัสผ่านเริ่มต้น<input className="input" required type="text" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="อย่างน้อย 8 ตัว" /></label>
+          <label>ชื่อ<input className="input" required value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="สมชาย ใจดี" autoFocus /></label>
+          <label>ชื่อผู้ใช้ (หรืออีเมล)<input className="input" required autoCapitalize="off" spellCheck={false} value={form.login} onChange={(e) => setForm({ ...form, login: e.target.value })} placeholder="somchai" /></label>
           <label>สิทธิ์
             <select className="input" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>
               <option value="user">พนักงาน</option><option value="admin">ผู้ดูแล</option>
             </select>
           </label>
-          <div className="form-actions"><button type="button" className="btn-ghost" onClick={() => setAdding(false)}>ยกเลิก</button><button className="btn-dark">บันทึกบัญชี</button></div>
+          <p className="muted small span-2">ไม่ต้องใช้อีเมลจริง — พนักงานเข้าระบบด้วยชื่อผู้ใช้ ระบบสุ่มรหัสชั่วคราว (เช่น ICN-A23dKx) ให้ และพาไปตั้งรหัสใหม่เองตอนเข้าครั้งแรก</p>
+          <div className="form-actions"><button type="button" className="btn-ghost" onClick={() => setAdding(false)}>ยกเลิก</button><button className="btn-dark">สร้างบัญชี + สุ่มรหัส</button></div>
         </form>
       )}
       <section className="panel flush">
         <table className="tbl">
-          <thead><tr><th>ชื่อ</th><th>อีเมล / ชื่อผู้ใช้</th><th>สิทธิ์</th><th>ใช้งานล่าสุด</th><th aria-label="จัดการ" /></tr></thead>
+          <thead><tr><th>ชื่อ</th><th>ชื่อผู้ใช้</th><th>สิทธิ์</th><th>ใช้งานล่าสุด</th><th aria-label="จัดการ" /></tr></thead>
           <tbody>
             {shown.map((u) => {
               const self = u.id === me.id;
-              return [
+              return (
                 <tr key={u.id} className={u.role === 'pending' ? 'hl' : ''}>
                   <td><b>{u.name}</b>{self && <span className="tag">คุณ</span>}</td>
-                  <td className="mono">{u.email}</td>
+                  <td className="mono">{api.loginName(u.email, domain)}</td>
                   <td>
                     {u.role === 'pending'
                       ? <button className="btn-primary xs" onClick={() => setRole(u, 'user')}><Check size={13} />อนุมัติ</button>
@@ -196,19 +204,11 @@ function Users({ base, token, me, domain, users, reload, flash, fail }: {
                   </td>
                   <td className="muted small">{fmtDate(u.last_active_at)}</td>
                   <td className="actions-cell">
-                    <button className="btn-ghost" onClick={() => { setPwFor(pwFor === u.id ? null : u.id); setNewPw(''); }}>ตั้งรหัสใหม่</button>
+                    <ConfirmButton label="รีเซ็ตรหัส" confirm="ยืนยันสุ่มรหัสใหม่" className="btn-ghost" armedClass="btn-dark" onConfirm={() => resetPassword(u)} />
                     {!self && <ConfirmButton label="ลบ" confirm="ยืนยันลบบัญชี" onConfirm={() => remove(u)} />}
                   </td>
-                </tr>,
-                pwFor === u.id && (
-                  <tr key={u.id + '-pw'} className="sub"><td colSpan={5}>
-                    <div className="row-gap">
-                      <input className="input" type="text" autoComplete="new-password" aria-label="รหัสผ่านใหม่" placeholder={`รหัสผ่านใหม่ของ ${u.name} (อย่างน้อย 8 ตัว)`} value={newPw} onChange={(e) => setNewPw(e.target.value)} />
-                      <button className="btn-dark" onClick={() => setPassword(u)}>บันทึกรหัสใหม่</button>
-                    </div>
-                  </td></tr>
-                ),
-              ];
+                </tr>
+              );
             })}
           </tbody>
         </table>
@@ -380,6 +380,170 @@ function FeedbackTab({ base, token, fbs, kbs, reload, flash, fail }: {
           </article>
         );
       })}
+    </div>
+  );
+}
+
+interface Issued { name: string; login: string; password: string; isNew: boolean }
+
+/** แสดงชื่อผู้ใช้ + รหัสชั่วคราวให้ผู้ดูแลส่งต่อ (แสดงครั้งเดียว ไม่ได้เก็บไว้ที่ไหน) */
+function IssuedCard({ issued, onClose, flash }: { issued: Issued; onClose: () => void; flash: (ok: boolean, t: string) => void }) {
+  const text = `เข้าใช้ ICONNEX AI\nชื่อผู้ใช้: ${issued.login}\nรหัสผ่านชั่วคราว: ${issued.password}\nเข้าครั้งแรกระบบจะให้ตั้งรหัสผ่านใหม่`;
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(text); flash(true, 'คัดลอกแล้ว — ส่งให้พนักงานทางแชตบริษัทได้เลย'); }
+    catch { flash(false, 'คัดลอกไม่ได้ — เลือกข้อความแล้วคัดลอกเอง'); }
+  };
+  return (
+    <section className="panel issued" role="status">
+      <div className="issued-head">
+        <span className="issued-ok"><Check size={16} /></span>
+        <div>
+          <b>{issued.isNew ? `สร้างบัญชี ${issued.name} แล้ว` : `สุ่มรหัสใหม่ให้ ${issued.name} แล้ว`}</b>
+          <p className="muted small">ส่งข้อมูลนี้ให้พนักงาน · รหัสแสดงครั้งเดียว ปิดแล้วดูอีกไม่ได้</p>
+        </div>
+      </div>
+      <dl className="cred">
+        <div><dt>ชื่อผู้ใช้</dt><dd className="mono">{issued.login}</dd></div>
+        <div><dt>รหัสผ่านชั่วคราว</dt><dd className="mono big">{issued.password}</dd></div>
+      </dl>
+      <div className="form-actions">
+        <button className="btn-ghost" onClick={onClose}>เสร็จแล้ว</button>
+        <button className="btn-primary sm" onClick={copy}>คัดลอกไปส่งให้พนักงาน</button>
+      </div>
+    </section>
+  );
+}
+
+const textOf = (c: unknown): string =>
+  typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => (p && typeof p === 'object' && 'text' in p ? String((p as { text: unknown }).text) : '')).join(' ') : '';
+
+/** คำถามยอดฮิต: รวมคำถามจากแชตทุกคน จับกลุ่มที่ความหมายเดียวกัน → เลือกเป็นคำถามแนะนำ / เขียนคำตอบมาตรฐาน */
+function QuestionsTab({ base, token, models, kbs, flash, fail }: {
+  base: string; token: string; models: Model[]; kbs: Knowledge[]; flash: (ok: boolean, t: string) => void; fail: (e: unknown) => void;
+}) {
+  const [groups, setGroups] = useState<Group[] | null>(null);
+  const [stats, setStats] = useState({ questions: 0, chats: 0, people: 0 });
+  const [wm, setWm] = useState<api.WorkspaceModel | null>(null);
+  const [err, setErr] = useState('');
+  const [teach, setTeach] = useState<string | null>(null);
+  const [answer, setAnswer] = useState('');
+  const [kbId, setKbId] = useState(kbs[0]?.id ?? '');
+  const [limit, setLimit] = useState(30);
+
+  const load = useCallback(async () => {
+    setErr('');
+    try {
+      const chats = await api.adminAllChats(base, token);
+      const asked: Asked[] = chats.flatMap((c) => (c.chat?.messages ?? []).filter((m) => m.role === 'user')
+        .map((m) => ({ text: textOf(m.content), user: c.user_id, at: m.timestamp ?? c.updated_at })));
+      setGroups(groupQuestions(asked));
+      setStats({ questions: asked.length, chats: chats.length, people: new Set(chats.map((c) => c.user_id)).size });
+    } catch (e) {
+      setGroups([]);
+      setErr((e as Error).message + ' — ตรวจว่า Open WebUI เปิด ENABLE_ADMIN_EXPORT ไว้ (ค่าเริ่มต้นเปิด)');
+    }
+    // ผู้ช่วยที่สร้างใน Workspace (ICONNEX ก่อน) ไว้เก็บคำถามแนะนำ
+    for (const m of models.filter((x) => x.kind !== 'ocr').slice(0, 4)) {
+      const w = await api.getWorkspaceModel(base, token, m.id).catch(() => null);
+      if (w) { setWm(w); break; }
+    }
+  }, [base, token, models]);
+  useEffect(() => { load(); }, [load]);
+
+  const pinned = (wm?.meta.suggestion_prompts ?? []).map((p) => p.content);
+  const answered = new Set(wm?.meta.icn_answered ?? []);
+
+  async function saveMeta(meta: Partial<api.WorkspaceModel['meta']>, ok: string) {
+    if (!wm) { flash(false, 'ยังไม่มีผู้ช่วยใน Workspace — สร้าง "ผู้ช่วย ICONNEX" ใน Open WebUI ก่อน'); return; }
+    const next = { ...wm, meta: { ...wm.meta, ...meta } };
+    try { await api.updateWorkspaceModel(base, token, next); setWm(next); flash(true, ok); } catch (e) { fail(e); }
+  }
+  const setPinned = (list: string[], ok: string) =>
+    saveMeta({ suggestion_prompts: list.slice(0, 12).map((content) => ({ content, title: [content, 'คนในบริษัทถามบ่อย'] })) }, ok);
+  const togglePin = (q: string) => pinned.includes(q)
+    ? setPinned(pinned.filter((x) => x !== q), 'เอาออกจากคำถามแนะนำแล้ว')
+    : setPinned([...pinned, q], 'เพิ่มเป็นคำถามแนะนำแล้ว — พนักงานจะเห็นตอนเปิดแอปครั้งถัดไป');
+
+  /** คำตอบมาตรฐาน: ใส่ทุกแบบที่คนถามไว้ในไฟล์ → AI จับคู่คำถามที่พิมพ์ต่างกันได้ */
+  async function saveAnswer(g: Group) {
+    if (!answer.trim() || !kbId) { flash(false, 'พิมพ์คำตอบ และเลือกคลังความรู้ก่อน'); return; }
+    const asks = [g.question, ...g.variants].map((v) => `- ${v}`).join('\n');
+    const md = `# ${g.question}\n\n${answer.trim()}\n\n## คนในบริษัทถามเรื่องนี้แบบนี้\n${asks}\n\n---\nคำตอบมาตรฐาน บันทึกโดยผู้ดูแล ${new Date().toLocaleDateString('th-TH')}\n`;
+    const safe = g.question.replace(/[\\/:*?"<>|]/g, ' ').slice(0, 60);
+    try {
+      const up = await api.uploadFile(base, token, new File([md], `คำตอบมาตรฐาน - ${safe}.md`, { type: 'text/markdown' }));
+      await api.addKnowledgeFile(base, token, kbId, up.id);
+      setTeach(null); setAnswer('');
+      if (wm) await saveMeta({ icn_answered: [...answered, g.key] }, 'บันทึกคำตอบมาตรฐานแล้ว — AI ใช้ได้ตั้งแต่คำถามถัดไป');
+      else flash(true, 'บันทึกคำตอบมาตรฐานแล้ว — AI ใช้ได้ตั้งแต่คำถามถัดไป');
+    } catch (e) { fail(e); }
+  }
+
+  if (!groups) return <p className="muted pad">กำลังรวมคำถามจากแชตทุกคน…</p>;
+  const top = groups.filter((g) => g.count > 1 || groups.length < 15);
+
+  return (
+    <div className="stack">
+      <section className="panel q-intro">
+        <span className="q-ico"><Sparkle size={18} /></span>
+        <div className="grow">
+          <b>AI เรียนรู้วิธีถามของคนในบริษัท</b>
+          <p className="muted small">รวม {stats.questions.toLocaleString()} คำถามจาก {stats.chats} แชต ({stats.people} คน) · จับกลุ่มคำถามที่ความหมายเดียวกันแต่พิมพ์ต่างกันได้ {groups.length} เรื่อง · ไม่แสดงชื่อคนถาม</p>
+        </div>
+        <button className="btn-ghost" onClick={load}><Retry size={14} />วิเคราะห์ใหม่</button>
+      </section>
+      {err && <div className="error">{err}</div>}
+
+      <section className="panel">
+        <div className="row-between">
+          <b>คำถามแนะนำที่พนักงานเห็น ({pinned.length}/12)</b>
+          <button className="btn-primary sm" disabled={!top.length} onClick={() => setPinned(top.slice(0, 8).map((g) => g.question), 'ใช้ 8 เรื่องที่ถามบ่อยสุดเป็นคำถามแนะนำแล้ว')}>
+            <Sparkle size={14} />ใช้ 8 เรื่องที่ถามบ่อยสุด
+          </button>
+        </div>
+        <p className="muted small">ขึ้นเป็นปุ่มในหน้าแรก และใช้เดาคำถามตอนพนักงานพิมพ์{wm ? ` · เก็บไว้ในผู้ช่วย "${wm.name}"` : ' · ต้องมีผู้ช่วยที่สร้างใน Workspace ของ Open WebUI ก่อน'}</p>
+        <div className="chips">
+          {pinned.length === 0 && <span className="muted small">ยังไม่ได้เลือก — หน้าแรกใช้คำถามตัวอย่างไปก่อน</span>}
+          {pinned.map((p) => <span key={p} className="chip">{p}<button className="x inline" aria-label={`เอา ${p} ออก`} onClick={() => togglePin(p)}><X size={11} /></button></span>)}
+        </div>
+      </section>
+
+      {top.length === 0 && <p className="muted pad">ยังไม่มีคำถามที่ถามซ้ำ — ให้พนักงานใช้งานสักพัก ระบบจะค่อยๆ เห็นรูปแบบเอง</p>}
+      {top.slice(0, limit).map((g, i) => (
+        <section key={g.key} className="panel q-item">
+          <div className="q-rank">{i + 1}</div>
+          <div className="grow">
+            <div className="q-head">
+              <b>{g.question}</b>
+              {answered.has(g.key) && <span className="tag ok">มีคำตอบมาตรฐาน</span>}
+            </div>
+            <p className="muted small">ถาม {g.count} ครั้ง · {g.people} คน · ล่าสุด {fmtDate(g.last)}</p>
+            {g.variants.length > 0 && (
+              <div className="variants"><span className="muted small">ถามแบบอื่น:</span>{g.variants.map((v) => <span key={v} className="variant">{v}</span>)}</div>
+            )}
+            {teach === g.key && (
+              <div className="teach">
+                <textarea className="input" rows={4} autoFocus value={answer} onChange={(e) => setAnswer(e.target.value)}
+                  placeholder="คำตอบที่ถูกต้องของบริษัท — AI จะใช้ตอบทุกครั้งที่มีคนถามเรื่องนี้ ไม่ว่าจะพิมพ์แบบไหน" />
+                <div className="row-gap">
+                  <select className="input sm" aria-label="คลังความรู้" value={kbId} onChange={(e) => setKbId(e.target.value)}>
+                    {kbs.map((k) => <option key={k.id} value={k.id}>{k.name}</option>)}
+                  </select>
+                  <button className="btn-ghost" onClick={() => setTeach(null)}>ยกเลิก</button>
+                  <button className="btn-dark" onClick={() => saveAnswer(g)}>บันทึกคำตอบมาตรฐาน</button>
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="q-actions">
+            <button className={pinned.includes(g.question) ? 'btn-primary xs' : 'btn-ghost'} onClick={() => togglePin(g.question)}>
+              {pinned.includes(g.question) ? <><Check size={13} />แนะนำอยู่</> : 'แนะนำให้ทุกคน'}
+            </button>
+            <button className="btn-ghost" onClick={() => { setTeach(teach === g.key ? null : g.key); setAnswer(''); }}><Book size={14} />เขียนคำตอบ</button>
+          </div>
+        </section>
+      ))}
+      {top.length > limit && <button className="btn-ghost center" onClick={() => setLimit((n) => n + 30)}>ดูเพิ่ม ({top.length - limit})</button>}
     </div>
   );
 }

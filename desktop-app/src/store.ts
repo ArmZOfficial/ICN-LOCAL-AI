@@ -16,7 +16,7 @@ export interface ChatMsg {
   reported?: boolean;
   error?: string;
 }
-export interface Chat { id: string; title: string; updated: number; temp?: boolean; messages: ChatMsg[] }
+export interface Chat { id: string; title: string; updated: number; temp?: boolean; serverId?: string; messages: ChatMsg[] }
 
 const K = { settings: 'icn.settings', session: 'icn.session', chats: 'icn.chats' };
 

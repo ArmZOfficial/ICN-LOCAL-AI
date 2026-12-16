@@ -36,6 +36,24 @@ const MODELS = [
   { id: 'scb10x/typhoon-ocr1.5-3b', name: 'typhoon-ocr' },
 ];
 
+// แชตที่บันทึกบนเซิร์ฟเวอร์ (ตัวอย่างคำถามจากหลายคน — พิมพ์ต่างกันแต่ความหมายเดียวกัน)
+const CHATS = [];
+const seed = [
+  ['u-demo', 'ลาพักร้อนได้กี่วัน'], ['u-nida', 'ลาพักร้อนได้กี่วันคะ'], ['u-ceo', 'พักร้อนปีนึงได้กี่วัน'], ['u-demo', 'วันลาพักร้อนมีกี่วันครับ'],
+  ['u-nida', 'เบิกค่าน้ำมันยังไง'], ['u-demo', 'เบิกค่าน้ำมันทำยังไงครับ'], ['u-ceo', 'ขอวิธีเบิกค่าน้ำมันหน่อย'],
+  ['u-demo', 'แพ็กเกจ Starter ราคาเท่าไหร่'], ['u-nida', 'ราคาแพ็กเกจ starter'], ['u-demo', 'แพ็กเกจstarterราคาเท่าไร'],
+  ['u-demo', 'ค่าคอมจ่ายวันไหน'], ['u-nida', 'ค่าคอมออกวันไหนคะ'],
+  ['u-demo', 'รหัส wifi บริษัท'], ['u-demo', 'สวัสดี'], ['u-nida', 'ช่วยร่างอีเมลขอเลื่อนประชุม'],
+];
+seed.forEach(([user_id, q], i) => {
+  const at = now() - (seed.length - i) * 5400;
+  CHATS.push({ id: randomUUID(), user_id, title: q, updated_at: at, created_at: at, archived: false, meta: {},
+    chat: { title: q, messages: [{ id: randomUUID(), role: 'user', content: q, timestamp: at }, { id: randomUUID(), role: 'assistant', content: '(คำตอบ)', timestamp: at }] } });
+});
+// ผู้ช่วยที่สร้างใน Workspace (ตัวอื่นเป็นโมเดลพื้นฐาน)
+const WORKSPACE = { 'iconnex-assistant': { id: 'iconnex-assistant', name: 'ผู้ช่วย ICONNEX', base_model_id: 'qwen3.5:4b', params: {}, access_grants: [], is_active: true,
+  meta: { description: 'ตอบจากคลังความรู้บริษัท', capabilities: { vision: false }, suggestion_prompts: [] } } };
+
 const json = (res, code, body) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(body)); };
 const readBody = (req) => new Promise((ok) => { const c = []; req.on('data', (d) => c.push(d)); req.on('end', () => ok(Buffer.concat(c))); });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -83,7 +101,33 @@ http.createServer(async (req, res) => {
     if (p.startsWith('/api/') && !user) return json(res, 401, { detail: 'Not authenticated' });
 
     if (p === '/api/v1/auths/') return json(res, 200, pub(user));
-    if (p === '/api/models') return json(res, 200, { data: MODELS });
+    if (p === '/api/models') return json(res, 200, { data: MODELS.map((m) => (WORKSPACE[m.id] ? { ...m, info: { ...m.info, meta: WORKSPACE[m.id].meta } } : m)) });
+
+    if (p === '/api/v1/chats/new' && req.method === 'POST') {
+      const uid = auth(req); if (!uid) return json(res, 401, { detail: 'Unauthorized' });
+      const { chat } = JSON.parse((await readBody(req)).toString());
+      const c = { id: randomUUID(), user_id: uid, title: chat.title, chat, updated_at: now(), created_at: now(), archived: false, meta: {} };
+      CHATS.push(c); console.log('[chat saved]', uid, chat.title);
+      return json(res, 200, c);
+    }
+    if (p === '/api/v1/chats/all/db') {
+      const u = USERS.find((x) => x.id === auth(req));
+      if (u?.role !== 'admin') return json(res, 401, { detail: 'Unauthorized' });
+      return json(res, 200, CHATS);
+    }
+    if (p === '/api/v1/models/model' && req.method === 'GET') {
+      if (!auth(req)) return json(res, 401, { detail: 'Unauthorized' });
+      return json(res, 200, WORKSPACE[url.searchParams.get('id')] ?? null);
+    }
+    if (p === '/api/v1/models/model/update' && req.method === 'POST') {
+      const u = USERS.find((x) => x.id === auth(req));
+      if (u?.role !== 'admin') return json(res, 401, { detail: 'Unauthorized' });
+      const f = JSON.parse((await readBody(req)).toString());
+      if (!WORKSPACE[f.id]) return json(res, 401, { detail: 'Not found' });
+      WORKSPACE[f.id] = { ...WORKSPACE[f.id], ...f };
+      console.log('[model updated]', f.id, (f.meta.suggestion_prompts ?? []).length, 'suggestions');
+      return json(res, 200, WORKSPACE[f.id]);
+    }
 
     if (p === '/api/v1/files/' && req.method === 'POST') {
       const body = (await readBody(req)).toString('latin1');
@@ -106,6 +150,15 @@ http.createServer(async (req, res) => {
     if (admin && user.role !== 'admin') return json(res, 401, { detail: 'You do not have permission to access this resource.' });
 
     if (p === '/api/v1/users/') return json(res, 200, { users: USERS.map(pub), total: USERS.length });
+    if (p === '/api/v1/auths/update/password' && req.method === 'POST') {
+      const u = USERS.find((x) => x.id === auth(req));
+      if (!u) return json(res, 401, { detail: 'Unauthorized' });
+      const f = JSON.parse((await readBody(req)).toString());
+      if (f.password !== u.password) return json(res, 400, { detail: 'รหัสผ่านเดิมไม่ถูกต้อง' });
+      u.password = f.new_password;
+      console.log('[password changed]', u.email);
+      return json(res, 200, true);
+    }
     if (p === '/api/v1/auths/add' && req.method === 'POST') {
       const f = JSON.parse((await readBody(req)).toString());
       if (USERS.some((u) => u.email === f.email.toLowerCase())) return json(res, 400, { detail: 'อีเมลนี้มีบัญชีอยู่แล้ว' });
@@ -114,6 +167,13 @@ http.createServer(async (req, res) => {
       return json(res, 200, pub(u));
     }
     let m;
+    if ((m = /^\/api\/v1\/chats\/([^/]+)$/.exec(p)) && req.method === 'POST') {
+      const c = CHATS.find((x) => x.id === m[1] && x.user_id === auth(req));
+      if (!c) return json(res, 401, { detail: 'Unauthorized' });
+      const { chat } = JSON.parse((await readBody(req)).toString());
+      Object.assign(c, { chat, title: chat.title, updated_at: now() });
+      return json(res, 200, c);
+    }
     if ((m = /^\/api\/v1\/users\/([^/]+)\/update$/.exec(p)) && req.method === 'POST') {
       const f = JSON.parse((await readBody(req)).toString());
       const u = USERS.find((x) => x.id === m[1]);
