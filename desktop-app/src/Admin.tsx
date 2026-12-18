@@ -17,7 +17,7 @@ function openExternal(url: string) {
 }
 
 /** ปุ่มที่ต้องกดสองครั้ง (ใช้กับการลบ) */
-function ConfirmButton({ label, confirm, onConfirm, className = 'btn-ghost danger', armedClass = 'btn-danger' }: { label: string; confirm: string; onConfirm: () => void; className?: string; armedClass?: string }) {
+export function ConfirmButton({ label, confirm, onConfirm, className = 'btn-ghost danger', armedClass = 'btn-danger' }: { label: string; confirm: string; onConfirm: () => void; className?: string; armedClass?: string }) {
   const [armed, setArmed] = useState(false);
   useEffect(() => { if (!armed) return; const t = setTimeout(() => setArmed(false), 4000); return () => clearTimeout(t); }, [armed]);
   return armed

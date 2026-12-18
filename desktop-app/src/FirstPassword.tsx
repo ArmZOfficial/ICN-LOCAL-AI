@@ -1,11 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { changePassword, TEMP_PASSWORD, type User } from './api';
+import { changePassword, signIn, TEMP_PASSWORD, type User } from './api';
 import { Brand } from './Orb';
 import { Check, Eye, Lock } from './icons';
 
 /** เข้าครั้งแรกด้วยรหัสชั่วคราว ICN-xxxxxx → ให้พนักงานตั้งรหัสของตัวเองก่อนใช้งาน */
 export function FirstPassword({ base, user, tempPw, onDone, onCancel }: {
-  base: string; user: User; tempPw: string; onDone: () => void; onCancel: () => void;
+  base: string; user: User; tempPw: string; onDone: (u: User) => void; onCancel: () => void;
 }) {
   const [pw, setPw] = useState('');
   const [pw2, setPw2] = useState('');
@@ -26,7 +26,7 @@ export function FirstPassword({ base, user, tempPw, onDone, onCancel }: {
     setBusy(true); setErr('');
     try {
       await changePassword(base, user.token, tempPw, pw);
-      onDone();
+      onDone(await signIn(base, user.email, pw)); // เปลี่ยนรหัสแล้วเซิร์ฟเวอร์ยกเลิก login เดิมทันที
     } catch (e) {
       setErr((e as Error).message);
     } finally { setBusy(false); }

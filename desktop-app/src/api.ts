@@ -17,8 +17,13 @@ export function advancedUrl(base: string) {
   if (!u.port || u.port === '80' || u.port === '443') u.port = u.protocol === 'https:' ? '8443' : '8080';
   return `${u.origin}/admin`;
 }
-const http: typeof fetch = isTauri ? (tauriFetch as typeof fetch) : window.fetch.bind(window);
+// แอปติดตั้งมี Origin เป็น tauri://localhost ซึ่ง Open WebUI ปฏิเสธ (403) — บอกว่าเป็นคำขอของแอปเอง ไม่ใช่เว็บอื่นแอบส่ง
+// (ต้องเปิด feature unsafe-headers ใน Cargo.toml) จากนั้นใช้ cookie login แบบเดียวกับเบราว์เซอร์
+const http: typeof fetch = isTauri
+  ? (url, init) => tauriFetch(url as string, { ...init, headers: { ...(init?.headers as Record<string, string>), 'Sec-Fetch-Site': 'same-origin' } })
+  : window.fetch.bind(window);
 
+/** token ว่าง = เปิดผ่านเบราว์เซอร์: Open WebUI เก็บ login ไว้ใน cookie (httpOnly) ไม่ส่ง token มาให้หน้าเว็บ */
 export interface User { id: string; name: string; email: string; role: string; token: string }
 export interface Model { id: string; name: string; desc: string; vision: boolean; kind: 'chat' | 'vision' | 'ocr'; suggestions?: string[] }
 export type Part = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
@@ -56,13 +61,40 @@ export function tempPassword(): string {
   }
 }
 
+let renewing: Promise<boolean> | null = null;
+
+/** cookie login อายุแค่ 15 นาที — ขอใบใหม่จากเซิร์ฟเวอร์ */
+function renewSession(base: string): Promise<boolean> {
+  // ทุกแท็บต้องใช้ request_id เดียวกัน ไม่งั้นต่ออายุพร้อมกันแล้วเซิร์ฟเวอร์ถือว่า cookie ถูกขโมยและตัด session
+  let id = localStorage.getItem('icn.renewId');
+  if (!id) {
+    // ไม่ใช้ crypto.randomUUID เพราะเบราว์เซอร์ไม่มีให้บน http://
+    const hex = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join('');
+    id = hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
+    localStorage.setItem('icn.renewId', id);
+  }
+  renewing ??= http(base + '/api/v1/auths/sessions/refresh/browser', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ request_id: id }),
+  }).then((r) => r.ok, () => false).finally(() => { renewing = null; });
+  return renewing;
+}
+
+/** เรียก API ในนามผู้ใช้: มี token ส่งเป็น Bearer · ไม่มีใช้ cookie และต่ออายุให้เองเมื่อหมด */
+async function authed(base: string, path: string, init: RequestInit, token: string | undefined): Promise<Response> {
+  const headers = { ...(init.headers as Record<string, string>) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const go = () => http(base + path, { ...init, headers });
+  const res = await go();
+  return res.status === 401 && !token && await renewSession(base) ? go() : res;
+}
+
 async function call<T>(base: string, path: string, init: RequestInit & { token?: string } = {}): Promise<T> {
   const headers: Record<string, string> = { ...(init.headers as Record<string, string>) };
-  if (init.token) headers.Authorization = `Bearer ${init.token}`;
   if (init.body && !(init.body instanceof FormData)) headers['Content-Type'] = 'application/json';
   let res: Response;
   try {
-    res = await http(base + path, { ...init, headers });
+    const { token, ...rest } = init;
+    res = await ('token' in init ? authed(base, path, { ...rest, headers }, token) : http(base + path, { ...rest, headers }));
   } catch {
     throw new ApiError('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้ — เช็คว่าอยู่ในวง LAN ออฟฟิศ และที่อยู่เซิร์ฟเวอร์ถูกต้อง');
   }
@@ -84,7 +116,12 @@ export async function signIn(base: string, email: string, password: string): Pro
   const r = await call<{ id: string; name: string; email: string; role: string; token: string }>(
     base, '/api/v1/auths/signin', { method: 'POST', body: JSON.stringify({ email, password }) });
   if (r.role === 'pending') throw new ApiError('บัญชีนี้ยังไม่ได้รับอนุมัติ ติดต่อผู้ดูแลระบบ', 403);
-  return { id: r.id, name: r.name, email: r.email, role: r.role, token: r.token };
+  return { id: r.id, name: r.name, email: r.email, role: r.role, token: r.token ?? '' };
+}
+
+/** ยกเลิก login ที่เซิร์ฟเวอร์ด้วย ไม่งั้น cookie ยังใช้ต่อได้หลังกดออกจากระบบ */
+export async function signOut(base: string, token: string): Promise<void> {
+  await call(base, '/api/v1/auths/signout', { method: 'POST', token });
 }
 
 /** พนักงานเปลี่ยนรหัสของตัวเอง */
@@ -138,11 +175,11 @@ export async function streamChat(
 ): Promise<void> {
   let res: Response;
   try {
-    res = await http(base + '/api/chat/completions', {
+    res = await authed(base, '/api/chat/completions', {
       method: 'POST', signal,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...body, stream: true }),
-    });
+    }, token);
   } catch (e) {
     if (signal?.aborted) return;
     throw new ApiError('เชื่อมต่อเซิร์ฟเวอร์ไม่ได้');
@@ -280,6 +317,12 @@ export async function saveServerChat(base: string, token: string, serverId: stri
   };
   const r = await call<{ id: string }>(base, serverId ? `/api/v1/chats/${serverId}` : '/api/v1/chats/new', { method: 'POST', token, body: JSON.stringify({ chat }) });
   return r.id;
+}
+
+/** ลบแชตที่เซิร์ฟเวอร์ (ไม่มีอยู่แล้ว = สำเร็จ) */
+export async function deleteServerChat(base: string, token: string, serverId: string): Promise<void> {
+  try { await call(base, `/api/v1/chats/${encodeURIComponent(serverId)}`, { method: 'DELETE', token }); }
+  catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; }
 }
 
 export interface AdminChat { id: string; user_id: string; updated_at: number; chat: { messages?: { role: string; content: unknown; timestamp?: number }[] } }

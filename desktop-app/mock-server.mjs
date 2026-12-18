@@ -174,6 +174,12 @@ http.createServer(async (req, res) => {
       Object.assign(c, { chat, title: chat.title, updated_at: now() });
       return json(res, 200, c);
     }
+    if ((m = /^\/api\/v1\/chats\/([^/]+)$/.exec(p)) && req.method === 'DELETE') {
+      const i = CHATS.findIndex((x) => x.id === m[1] && (user.role === 'admin' || x.user_id === user.id));
+      if (i < 0) return json(res, 404, { detail: 'Not found' });
+      CHATS.splice(i, 1);
+      return json(res, 200, true);
+    }
     if ((m = /^\/api\/v1\/users\/([^/]+)\/update$/.exec(p)) && req.method === 'POST') {
       const f = JSON.parse((await readBody(req)).toString());
       const u = USERS.find((x) => x.id === m[1]);
