@@ -40,6 +40,13 @@ ok()   { printf "\033[32m✔ %s\033[0m\n" "$*"; }
 info() { printf "\033[36m➜ %s\033[0m\n" "$*"; }
 warn() { printf "\033[33m⚠ %s\033[0m\n" "$*"; }
 die()  { printf "\033[31m✘ %s\033[0m\n" "$*" >&2; exit 1; }
+# bootout คืนค่าก่อน service ปิดเสร็จ — ต้องรอให้หายไปก่อน ไม่งั้น bootstrap ล้มด้วย error 5
+reload_agent() {
+  local label; label="$(basename "$1" .plist)"
+  launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
+  for _ in $(seq 1 60); do launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1 || break; sleep 0.5; done
+  launchctl bootstrap "gui/$UID_NUM" "$1"
+}
 
 [ "$(uname -s)" = "Darwin" ] || die "ใช้กับ macOS เท่านั้น"
 [ "$(uname -m)" = "arm64" ]  || die "ต้องเป็น Apple Silicon"
@@ -206,16 +213,15 @@ EOF
 chmod 600 "$WEBUI_PLIST"   # มี secret key อยู่ข้างใน
 
 for plist in "$OLLAMA_PLIST" "$WEBUI_PLIST"; do
-  label="$(basename "$plist" .plist)"
-  launchctl bootout "gui/$UID_NUM/$label" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID_NUM" "$plist"
+  reload_agent "$plist"
 done
 ok "สร้าง LaunchAgent แล้ว (ล่มเมื่อไหร่ macOS เปิดให้ใหม่อัตโนมัติ)"
 
 info "รอ Ollama..."
 for _ in $(seq 1 30); do curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS http://127.0.0.1:11434/api/version >/dev/null 2>&1 && ok "Ollama ทำงาน" || warn "Ollama ยังไม่ตอบ ดู log: $LOGS/ollama.log"
-ollama list | grep -q '^bge-m3' || { info "โหลด bge-m3 สำหรับค้นเอกสาร..."; ollama pull bge-m3; }
+# ไม่ใช้ grep -q: มันปิด pipe ก่อน ollama เขียนจบ แล้ว pipefail ทำให้ดูเหมือนไม่มีโมเดล
+ollama list | grep '^bge-m3' >/dev/null || { info "โหลด bge-m3 สำหรับค้นเอกสาร..."; ollama pull bge-m3; }
 
 info "รอ Open WebUI (ครั้งแรกอาจนาน 1–3 นาที)..."
 for _ in $(seq 1 180); do curl -fsS "http://127.0.0.1:$WEBUI_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
@@ -235,8 +241,7 @@ if [ -n "$ADMIN_ENV" ]; then
   unset ADMIN_PW
   # ลบรหัสผ่านออกจากไฟล์ตั้งค่าเสมอ แล้วเปิด service ใหม่
   sed -i '' '/WEBUI_ADMIN_/d' "$WEBUI_PLIST"
-  launchctl bootout "gui/$UID_NUM/com.iconnex.openwebui" 2>/dev/null || true
-  launchctl bootstrap "gui/$UID_NUM" "$WEBUI_PLIST"
+  reload_agent "$WEBUI_PLIST"
   if [ "$ROLE" = "admin" ]; then
     ok "สร้างบัญชีผู้ดูแล $ADMIN_EMAIL แล้ว (ในแอปพิมพ์ชื่อผู้ใช้: $ADMIN_LOGIN)"
   else
@@ -303,8 +308,7 @@ cat > "$WEB_PLIST" <<EOF
 </dict>
 </plist>
 EOF
-launchctl bootout "gui/$UID_NUM/com.iconnex.web" 2>/dev/null || true
-launchctl bootstrap "gui/$UID_NUM" "$WEB_PLIST"
+reload_agent "$WEB_PLIST"
 for _ in $(seq 1 15); do curl -fsS "http://127.0.0.1:$WEB_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
 if curl -fsS "http://127.0.0.1:$WEB_PORT/health" >/dev/null 2>&1; then ok "หน้าเว็บทำงานที่พอร์ต $WEB_PORT"
 else warn "หน้าเว็บยังไม่ตอบ — ดู log: $LOGS/web.log (ถ้าพอร์ต $WEB_PORT ถูกใช้อยู่ ลอง WEB_PORT=8000 ./setup-server.sh)"; fi
@@ -316,7 +320,8 @@ TS_URL=""
 if [ "$ACCESS" != "lan" ]; then
   command -v tailscale >/dev/null || { info "ติดตั้ง Tailscale..."; brew install tailscale; }
   # tailscaled เป็น LaunchDaemon → เชื่อมเองตั้งแต่เปิดเครื่อง ไม่ต้องรอ login หน้าจอ
-  sudo "$(command -v tailscaled)" install-system-daemon >/dev/null 2>&1 || warn "ติดตั้ง tailscaled เป็น system daemon ไม่สำเร็จ"
+  # ถ้ามีแอป Tailscale อยู่แล้ว ใช้ตัวแอป ไม่ติดตั้งซ้อน
+  [ -d /Applications/Tailscale.app ] || sudo "$(command -v tailscaled)" install-system-daemon >/dev/null 2>&1 || warn "ติดตั้ง tailscaled เป็น system daemon ไม่สำเร็จ"
   ts_state() { sudo tailscale status --json 2>/dev/null | "$UVPY" -c 'import json,sys;print(json.load(sys.stdin).get("BackendState",""))' 2>/dev/null; }
   for _ in $(seq 1 20); do [ -n "$(ts_state)" ] && break; sleep 1; done
   if [ "$(ts_state)" != "Running" ]; then
@@ -335,8 +340,9 @@ if [ "$ACCESS" != "lan" ]; then
   if [ "$(ts_state)" = "Running" ]; then
     TS_HOST="$(sudo tailscale status --json | "$UVPY" -c 'import json,sys;print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null || true)"
     # 443 = หน้าเว็บ/แอป ICONNEX · 8443 = Open WebUI (ตั้งค่าขั้นสูง)
-    if sudo tailscale serve --bg --https=443 "http://127.0.0.1:$WEB_PORT" >/dev/null \
-       && sudo tailscale serve --bg --https=8443 "http://127.0.0.1:$WEBUI_PORT" >/dev/null; then
+    # ไม่ซ่อนข้อความ: ครั้งแรก Tailscale จะพิมพ์ลิงก์ให้กดเปิด Serve แล้วรอจนกว่าจะกด
+    if sudo tailscale serve --bg --https=443 "http://127.0.0.1:$WEB_PORT" \
+       && sudo tailscale serve --bg --https=8443 "http://127.0.0.1:$WEBUI_PORT"; then
       TS_URL="https://$TS_HOST"; ok "เปิด HTTPS ผ่าน Tailscale แล้ว: $TS_URL"
     else
       warn "เปิด HTTPS ไม่สำเร็จ — ใน Tailscale admin console เปิด DNS → MagicDNS และ HTTPS Certificates แล้วรันสคริปต์นี้ใหม่"

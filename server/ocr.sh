@@ -20,7 +20,8 @@ OUT="$OUTDIR/$(basename "${IN%.*}").md"
 [ -x /opt/homebrew/bin/brew ] && eval "$(/opt/homebrew/bin/brew shellenv)"
 command -v pdfinfo >/dev/null || { echo "➜ ติดตั้ง poppler (อ่าน PDF)..."; brew install poppler; }
 command -v uv >/dev/null      || { echo "➜ ติดตั้ง uv..."; brew install uv; }
-ollama list | grep -q "^$MODEL" || { echo "➜ โหลดโมเดล OCR..."; ollama pull "$MODEL"; }
+# ไม่ใช้ grep -q: มันปิด pipe ก่อน ollama เขียนจบ แล้ว pipefail ทำให้ดูเหมือนไม่มีโมเดล
+ollama list | grep "^$MODEL" >/dev/null || { echo "➜ โหลดโมเดล OCR..."; ollama pull "$MODEL"; }
 
 # ใช้แพ็กเกจทางการ typhoon-ocr (มี prompt ที่โมเดลต้องการอยู่ในตัว)
 uv run --quiet --python 3.11 --with typhoon-ocr python - "$IN" "$OUT" "$MODEL" <<'PY'
