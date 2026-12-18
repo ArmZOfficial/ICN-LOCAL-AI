@@ -152,6 +152,13 @@ button:disabled { cursor: default; opacity: .55; }
 .hist { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 36px; padding: 0 10px; border: none; border-radius: 9px; background: transparent; font-size: 13.5px; color: var(--text-2); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hist:hover { background: var(--hover); }
 .hist.active { background: var(--sel); color: var(--text); font-weight: 600; }
+.hist-row { position: relative; }
+.hist-row .hist { padding-right: 36px; }
+.hist-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hist-more { position: absolute; right: 3px; top: 50%; width: 30px; height: 30px; margin-top: -15px; opacity: 0; }
+.hist-row:hover .hist-more, .hist-more:focus-visible, .hist-more.open, .hist.active + .hist-more { opacity: 1; }
+@media (hover: none) { .hist-more { opacity: 1; } }
+.hist-edit { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--accent); border-radius: 9px; background: var(--surface); color: var(--text); font-size: 13.5px; }
 .temp-tag { font-size: 11px; font-weight: 500; color: var(--muted); border: 1px dashed var(--neutral); border-radius: 6px; padding: 0 6px; flex: none; }
 .server-status { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); padding: 6px 10px; }
 .profile { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--line-3); border-radius: 14px; background: var(--surface); }
@@ -253,6 +260,9 @@ button:disabled { cursor: default; opacity: .55; }
 .menu-item:hover { background: var(--hover); }
 .menu-item.sel { background: var(--tint); }
 .menu-item small { font-size: 12px; color: var(--muted); }
+.hist-menu { position: fixed; inset: auto; margin: 0; width: 180px; color: var(--text); }
+.menu-item.danger { color: var(--bad); }
+.menu-item.armed { background: var(--bad); color: #fff; }
 .menu-sep { height: 1px; background: var(--line-3); margin: 6px 4px; }
 .m-ico { width: 28px; height: 28px; border-radius: 9px; display: grid; place-items: center; flex: none; }
 .m-ico.blue { background: var(--sel); color: var(--accent-ink); }
@@ -498,7 +508,10 @@ button:active:not(:disabled) { transform: scale(.97); }
     transition: transform .26s var(--ease), visibility 0s linear .26s; padding: calc(18px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom)); box-shadow: var(--shadow-lg); }
   .window.app.nav-open .sidebar { transform: none; visibility: visible; transition: transform .26s var(--ease); }
   .scrim { display: block; position: fixed; inset: 0; z-index: 40; background: rgba(8, 15, 30, .38); animation: fade .2s ease both; }
-  .hist, .admin-link, .new-chat { min-height: 44px; }
+  .hist, .hist-edit, .admin-link, .new-chat { min-height: 44px; }
+  .hist-edit { font-size: 16px; }
+  .hist-more { width: 40px; height: 40px; margin-top: -20px; }
+  .hist-row .hist { padding-right: 44px; }
   .chat-head { display: none; }
   .home { padding: 20px 14px 8px; }
   .home h1 { font-size: 24px; margin-top: 14px; }

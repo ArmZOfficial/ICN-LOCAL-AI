@@ -9,11 +9,11 @@ import { Login } from './Login';
 import { Composer, type Attachments } from './Composer';
 import { AssistantMessage, UserMessage } from './Message';
 import { Brand, Orb } from './Orb';
-import { Admin } from './Admin';
+import { Admin, ConfirmButton } from './Admin';
 import { FirstPassword } from './FirstPassword';
 import { ThemeSwitch, useTheme, type ThemePref } from './theme';
 import * as ocr from './ocr';
-import { Gear, Logout, Plus, Search, Menu } from './icons';
+import { Dots, Gear, Logout, Plus, Search, Menu } from './icons';
 
 export default function App() {
   const [settings, setSettings] = useState<Settings>(loadSettings);
@@ -23,14 +23,14 @@ export default function App() {
   const [firstLogin, setFirstLogin] = useState<{ user: User; remember: boolean; tempPw: string } | null>(null);
   if (firstLogin) {
     return <FirstPassword base={settings.server} user={firstLogin.user} tempPw={firstLogin.tempPw}
-      onDone={() => { saveSession(firstLogin.user, firstLogin.remember); setUser(firstLogin.user); setFirstLogin(null); }}
+      onDone={(u) => { saveSession(u, firstLogin.remember); setUser(u); setFirstLogin(null); }}
       onCancel={() => setFirstLogin(null)} />;
   }
   if (!user) {
     return <Login theme={theme} onTheme={setTheme} settings={settings} onSettings={setSettings}
       onLogin={(u, remember, tempPw) => { if (tempPw) setFirstLogin({ user: u, remember, tempPw }); else { saveSession(u, remember); setUser(u); } }} />;
   }
-  return <Workspace key={user.id} theme={theme} onTheme={setTheme} settings={settings} user={user} onLogout={() => { clearSession(); setUser(null); }} />;
+  return <Workspace key={user.id} theme={theme} onTheme={setTheme} settings={settings} user={user} onLogout={() => { api.signOut(settings.server, user.token).catch(() => { /* ออฟไลน์ก็ยังออกจากหน้านี้ได้ */ }); clearSession(); setUser(null); }} />;
 }
 
 const SUGGESTIONS = [
@@ -294,6 +294,30 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
     }
   }
 
+  // เมนู ⋯ ของแต่ละแชต
+  const histMenu = useRef<HTMLDivElement>(null);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+
+  function rename(c: Chat, value: string) {
+    setRenaming(null);
+    const title = value.trim();
+    if (!title || title === c.title) return;
+    dirty.current.add(c.id);
+    setChats((cs) => cs.map((x) => (x.id === c.id ? { ...x, title } : x)));
+  }
+
+  async function removeChat(id: string) {
+    histMenu.current?.hidePopover();
+    const c = chats.find((x) => x.id === id); if (!c) return;
+    if (id === currentId) abort.current?.abort();
+    try {
+      if (c.serverId) await api.deleteServerChat(base, user.token, c.serverId);
+    } catch (e) { setErr('ลบแชตไม่สำเร็จ: ' + (e as Error).message); return; }
+    setChats((cs) => cs.filter((x) => x.id !== id));
+    setCurrentId((cur) => (cur === id ? null : cur));
+  }
+
   const list = useMemo(() => {
     const f = chats.filter((c) => c.title.toLowerCase().includes(q.toLowerCase()));
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -349,14 +373,36 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
             {(['today', 'older'] as const).map((k) => list[k].length > 0 && (
               <div key={k}>
                 <div className="hist-label">{k === 'today' ? 'วันนี้' : 'ก่อนหน้า'}</div>
-                {list[k].map((c) => (
-                  <button key={c.id} className={'hist' + (view === 'chat' && c.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(c.id); setView('chat'); }} title={c.title}>
-                    {c.title}{c.temp && <span className="temp-tag">ชั่วคราว</span>}
-                  </button>
+                {list[k].map((c) => renaming === c.id ? (
+                  <input key={c.id} className="hist-edit" aria-label="ชื่อแชต" defaultValue={c.title} maxLength={100} autoFocus
+                    onFocus={(e) => e.target.select()} onBlur={(e) => rename(c, e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur();
+                      if (e.key === 'Escape') { e.stopPropagation(); setRenaming(null); }
+                    }} />
+                ) : (
+                  <div key={c.id} className="hist-row">
+                    <button className={'hist' + (view === 'chat' && c.id === currentId ? ' active' : '')} onClick={() => { setCurrentId(c.id); setView('chat'); }} title={c.title}>
+                      <span className="hist-title">{c.title}</span>{c.temp && <span className="temp-tag">ชั่วคราว</span>}
+                    </button>
+                    <button className={'icon-btn hist-more' + (menuFor === c.id ? ' open' : '')} aria-label={`ตัวเลือกของแชต ${c.title}`} popoverTarget="hist-menu"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect(), s = histMenu.current!.style;
+                        s.left = `${Math.max(8, r.right - 180)}px`;
+                        s.top = `${Math.min(r.bottom + 4, window.innerHeight - 116)}px`;
+                        setMenuFor(c.id);
+                      }}><Dots size={16} /></button>
+                  </div>
                 ))}
               </div>
             ))}
             {chats.length === 0 && <p className="muted small pad">ยังไม่มีประวัติแชต</p>}
+          </div>
+          <div id="hist-menu" ref={histMenu} popover="auto" className="menu hist-menu" onToggle={(e) => { if (e.newState === 'closed') setMenuFor(null); }}>
+            {menuFor && <>
+              <button className="menu-item" onClick={() => { histMenu.current?.hidePopover(); setRenaming(menuFor); }}>เปลี่ยนชื่อ</button>
+              <ConfirmButton label="ลบแชต" confirm="กดอีกครั้งเพื่อลบถาวร" className="menu-item danger" armedClass="menu-item danger armed" onConfirm={() => removeChat(menuFor)} />
+            </>}
           </div>
           <div className="server-status">
             <span className={'dot ' + (online ? 'ok' : 'bad')} />
