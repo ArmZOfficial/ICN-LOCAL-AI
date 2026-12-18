@@ -17,7 +17,11 @@ export function advancedUrl(base: string) {
   if (!u.port || u.port === '80' || u.port === '443') u.port = u.protocol === 'https:' ? '8443' : '8080';
   return `${u.origin}/admin`;
 }
-const http: typeof fetch = isTauri ? (tauriFetch as typeof fetch) : window.fetch.bind(window);
+// แอปติดตั้งมี Origin เป็น tauri://localhost ซึ่ง Open WebUI ปฏิเสธ (403) — บอกว่าเป็นคำขอของแอปเอง ไม่ใช่เว็บอื่นแอบส่ง
+// (ต้องเปิด feature unsafe-headers ใน Cargo.toml) จากนั้นใช้ cookie login แบบเดียวกับเบราว์เซอร์
+const http: typeof fetch = isTauri
+  ? (url, init) => tauriFetch(url as string, { ...init, headers: { ...(init?.headers as Record<string, string>), 'Sec-Fetch-Site': 'same-origin' } })
+  : window.fetch.bind(window);
 
 /** token ว่าง = เปิดผ่านเบราว์เซอร์: Open WebUI เก็บ login ไว้ใน cookie (httpOnly) ไม่ส่ง token มาให้หน้าเว็บ */
 export interface User { id: string; name: string; email: string; role: string; token: string }
