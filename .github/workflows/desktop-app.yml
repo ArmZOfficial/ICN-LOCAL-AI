@@ -1,7 +1,7 @@
 # สร้างตัวติดตั้งแอป ICONNEX AI (.exe สำหรับ Windows, .dmg สำหรับ Mac)
 # วิธีใช้: GitHub → Actions → "Build ICONNEX AI desktop app" → Run workflow
 #          หรือ push tag เช่น  git tag app-v0.1.0 && git push origin app-v0.1.0
-# ผลลัพธ์: ไฟล์ติดตั้งอยู่ใน Releases (แบบร่าง — กด Publish เองเมื่อพร้อม)
+# ผลลัพธ์: ไฟล์ติดตั้งถูกเผยแพร่ใน Releases อัตโนมัติ (ตัวเต็ม)
 name: Build ICONNEX AI desktop app
 
 on:
@@ -53,6 +53,6 @@ jobs:
           tagName: app-v__VERSION__
           releaseName: 'ICONNEX AI v__VERSION__'
           releaseBody: 'ตัวติดตั้งสำหรับพนักงาน — Windows: ไฟล์ .exe · Mac: ไฟล์ .dmg'
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
