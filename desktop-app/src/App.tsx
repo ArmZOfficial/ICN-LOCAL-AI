@@ -34,9 +34,9 @@ export default function App() {
 }
 
 const SUGGESTIONS = [
+  'เย็นนี้กินอะไรดี แนะนำ 5 เมนูง่ายๆ',
+  'ช่วยร่างข้อความหรือแปลภาษาให้หน่อย',
   'สรุปแพ็กเกจของบริษัทให้หน่อย',
-  'ขั้นตอนการลางานทำยังไง',
-  'ช่วยร่างข้อความตอบลูกค้า',
   'อ่านเอกสารที่แนบแล้วสรุปให้',
 ];
 const HISTORY_LIMIT = 10; // ส่งประวัติย้อนหลังไม่เกิน 10 ข้อความ (เครื่อง RAM 8 GB)
@@ -58,6 +58,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
 }) {
   const base = settings.server;
   const [models, setModels] = useState<Model[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(true);
   const [modelId, setModelId] = useState(() => localStorage.getItem('icn.model') || '');
   const [auto, setAuto] = useState(() => localStorage.getItem('icn.auto') !== '0');
   const [temp, setTemp] = useState(false);
@@ -72,6 +73,8 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
   const [prefill, setPrefill] = useState<{ text: string; n: number }>();
   const abort = useRef<AbortController | null>(null);
   const [ocrModel, setOcrModel] = useState<Model | null>(null);
+  const modelsReq = useRef<Promise<{ chat: Model[]; ocr: Model | null } | null> | null>(null);
+  const modelsRef = useRef<Model[]>([]);
   const scans = useRef(new Map<string, File[]>()); // PDF สแกนที่รอ OCR (ต่อข้อความ)
   const dirty = useRef(new Set<string>()); // แชตที่ต้องบันทึกขึ้นเซิร์ฟเวอร์
 
@@ -95,20 +98,52 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
 
   const current = chats.find((c) => c.id === currentId) ?? null;
 
-  // โหลดรายชื่อผู้ช่วย — token หมดอายุ (401) ให้กลับไปหน้า login
-  useEffect(() => {
-    api.listModels(base, user.token).then((ms) => {
+  // โหลดรายชื่อผู้ช่วย (แชร์คำขอเดียวกันถ้าเรียกซ้อน) — เลือกผู้ช่วยหลัก (ICONNEX) ให้อัตโนมัติ, token หมดอายุ (401) กลับไปหน้า login
+  function loadModels(silent = false): Promise<{ chat: Model[]; ocr: Model | null } | null> {
+    if (modelsReq.current) return modelsReq.current;
+    setModelsLoading(true);
+    const req = api.listModels(base, user.token).then((ms) => {
       const chat = ms.filter((m) => m.kind !== 'ocr');
+      const ocrFound = ms.find((m) => m.kind === 'ocr') ?? null;
+      const preferred = chat.find((m) => /ICONNEX/i.test(m.name) || m.id === 'icn-assistant') ?? chat[0];
+      modelsRef.current = chat;
       setModels(chat);
-      setOcrModel(ms.find((m) => m.kind === 'ocr') ?? null);
-      setModelId((id) => (chat.some((m) => m.id === id) ? id : chat[0]?.id ?? ''));
-    }).catch((e: api.ApiError) => { if (e.status === 401) onLogout(); else setErr(e.message); });
+      setOcrModel(ocrFound);
+      setModelId((id) => (chat.some((m) => m.id === id) ? id : preferred?.id ?? ''));
+      setOnline(true);
+      setErr('');
+      return { chat, ocr: ocrFound };
+    }).catch((e: api.ApiError) => {
+      if (e.status === 401) onLogout();
+      else if (!silent) setErr(e.message);
+      return null;
+    }).finally(() => {
+      modelsReq.current = null;
+      setModelsLoading(false);
+    });
+    modelsReq.current = req;
+    return req;
+  }
+
+  useEffect(() => {
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    loadModels().then((res) => {
+      if (!res?.chat.length) retryTimer = setTimeout(() => { if (!modelsRef.current.length) loadModels(true); }, 3000);
+    });
+    return () => { if (retryTimer) clearTimeout(retryTimer); };
   }, [base, user.token]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    const t = setInterval(() => api.ping(base).then(setOnline), 30_000);
-    return () => clearInterval(t);
-  }, [base]);
+    const check = () => api.ping(base).then((ok) => {
+      setOnline(ok);
+      if (ok && !modelsRef.current.length) loadModels(true);
+    });
+    const t = setInterval(check, 30_000);
+    const onWake = () => { if (!modelsRef.current.length) check(); };
+    window.addEventListener('focus', onWake);
+    window.addEventListener('online', onWake);
+    return () => { clearInterval(t); window.removeEventListener('focus', onWake); window.removeEventListener('online', onWake); };
+  }, [base]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { if (modelId) localStorage.setItem('icn.model', modelId); }, [modelId]);
   useEffect(() => { localStorage.setItem('icn.auto', auto ? '1' : '0'); }, [auto]);
@@ -125,8 +160,20 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
 
   function newChat() { abort.current?.abort(); setCurrentId(null); setTemp(false); setView('chat'); setNavOpen(false); }
 
-  async function send(text: string, att: Attachments) {
-    if (!models.length) { setErr('ยังไม่มีผู้ช่วยให้เลือก — เช็คการเชื่อมต่อเซิร์ฟเวอร์'); return; }
+  async function send(text: string, att: Attachments): Promise<boolean> {
+    let availModels = modelsRef.current.length ? modelsRef.current : models;
+    let availOcr = ocrModel;
+    if (!availModels.length) {
+      setBusy(true);
+      const loaded = await loadModels(true);
+      setBusy(false);
+      if (!loaded?.chat.length) {
+        setErr('ยังไม่มีผู้ช่วยให้เลือก — เช็คการเชื่อมต่อเซิร์ฟเวอร์');
+        return false;
+      }
+      availModels = loaded.chat;
+      availOcr = loaded.ocr;
+    }
     setErr('');
     let chat = current;
     if (!chat) {
@@ -145,7 +192,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
     const normal: File[] = [];
     const scanned: File[] = [];
     for (const f of att.files) {
-      const isScan = !!ocrModel && ocr.isPdf(f) && await ocr.isScannedPdf(f).catch(() => false);
+      const isScan = !!availOcr && ocr.isPdf(f) && await ocr.isScannedPdf(f).catch(() => false);
       (isScan ? scanned : normal).push(f);
     }
     if (scanned.length) scans.current.set(userMsg.id, scanned);
@@ -156,10 +203,11 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
         patchMsg(chatId, userMsg.id, (m) => ({ ...m, files: userMsg.files }));
       } catch (e) {
         setErr('อัปโหลดไฟล์ไม่สำเร็จ: ' + (e as Error).message);
-        return;
+        return true;
       }
     }
-    await answer(chatId, convo);
+    await answer(chatId, convo, availModels, availOcr);
+    return true;
   }
 
   /** เลือกผู้ช่วยตามงาน แล้วส่งคำถาม
@@ -167,14 +215,17 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
    *  - รูป + ถามหาข้อความ (ใบเสร็จ/เอกสาร/ตาราง) → Typhoon OCR อ่าน → ผู้ช่วยหลักตอบ
    *  - รูปทั่วไป (โหมดอัตโนมัติ) → ตัวอ่านรูปอธิบายก่อน แล้วให้ตัวภาษาไทยตอบ
    *  Ollama สลับโมเดลเข้าออก RAM ให้เอง — ไม่มีสองตัวใหญ่อยู่พร้อมกัน */
-  async function answer(chatId: string, convo: ChatMsg[]) {
+  async function answer(chatId: string, convo: ChatMsg[], availModels = models, availOcr = ocrModel) {
+    if (!availModels.length) { setErr('ยังไม่มีผู้ช่วยให้เลือก — เช็คการเชื่อมต่อเซิร์ฟเวอร์'); return; }
     const last = convo[convo.length - 1];
-    const picked = models.find((m) => m.id === modelId) ?? models[0];
-    const visionModel = picked.vision ? picked : models.find((m) => m.vision);
-    const textModel = picked.vision ? (models.find((m) => !m.vision) ?? picked) : picked;
+    const preferred = availModels.find((m) => /ICONNEX/i.test(m.name) || m.id === 'icn-assistant') ?? availModels[0];
+    const picked = auto ? preferred : (availModels.find((m) => m.id === modelId) ?? preferred);
+    const visionModel = picked.vision ? picked : availModels.find((m) => m.vision);
+    const isPrimary = /ICONNEX/i.test(picked.name) || picked.id === 'icn-assistant';
+    const textModel = !isPrimary && picked.vision ? (availModels.find((m) => !m.vision) ?? picked) : picked;
     const hasImg = !!last.images?.length;
     const pendingScans = scans.current.get(last.id) ?? [];
-    const ocrImg = auto && hasImg && !!ocrModel && ocr.WANTS_TEXT.test(last.text);
+    const ocrImg = auto && hasImg && !!availOcr && ocr.WANTS_TEXT.test(last.text);
     const twoStep = auto && hasImg && !ocrImg && !!visionModel && visionModel.id !== textModel.id;
     const target = hasImg && !twoStep && !ocrImg ? (visionModel ?? picked) : auto ? textModel : picked;
 
@@ -196,7 +247,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
     const runOcr = async (image: string) => {
       let out = '';
       await api.streamChat(base, user.token, {
-        model: ocrModel!.id,
+        model: availOcr!.id,
         messages: [{ role: 'user', content: [{ type: 'text', text: ocr.OCR_PROMPT }, { type: 'image_url', image_url: { url: image } }] }],
         params: ocr.OCR_PARAMS,
       }, { onDelta: (t) => { out += t; } }, ctrl.signal);
@@ -213,13 +264,13 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
         const { images: pages, total } = await ocr.pdfToImages(f);
         const texts: string[] = [];
         for (let i = 0; i < pages.length; i++) {
-          step(`${ocrModel!.name} อ่าน ${f.name} หน้า ${i + 1}/${pages.length}`, true);
+          step(`${availOcr!.name} อ่าน ${f.name} หน้า ${i + 1}/${pages.length}`, true);
           texts.push(await runOcr(pages[i]));
           if (ctrl.signal.aborted) return;
         }
         const md = new File([ocr.joinPages(f.name, texts, total)], f.name.replace(/\.pdf$/i, '') + ' (OCR).md', { type: 'text/markdown' });
         const up = await api.uploadFile(base, user.token, md);
-        step(`${ocrModel!.name} อ่าน ${f.name} แล้ว ${pages.length} หน้า`, true);
+        step(`${availOcr!.name} อ่าน ${f.name} แล้ว ${pages.length} หน้า`, true);
         const files = (last.files ?? []).map((x) => (x.name === f.name && !x.id ? { id: up.id, name: f.name } : x));
         last.files = files;
         patchMsg(chatId, last.id, (m) => ({ ...m, files }));
@@ -230,7 +281,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
       if (ocrImg) {
         const texts: string[] = [];
         for (let i = 0; i < images.length; i++) {
-          step(`${ocrModel!.name} อ่านข้อความในรูป ${images.length > 1 ? `${i + 1}/${images.length}` : ''}`.trim(), i > 0);
+          step(`${availOcr!.name} อ่านข้อความในรูป ${images.length > 1 ? `${i + 1}/${images.length}` : ''}`.trim(), i > 0);
           texts.push(await runOcr(await ocr.shrinkImage(images[i])));
           if (ctrl.signal.aborted) return;
         }
@@ -349,7 +400,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
   const composer = (compact: boolean) => (
     <Composer models={models} modelId={modelId} onModel={setModelId} auto={auto} onAuto={setAuto} hints={hints}
       temp={current ? !!current.temp : temp} onTemp={(v) => { if (!current) setTemp(v); }}
-      busy={busy} onSend={send} onStop={() => abort.current?.abort()} compact={compact} prefill={compact ? undefined : prefill} />
+      busy={busy} loadingModels={modelsLoading} onSend={send} onStop={() => abort.current?.abort()} compact={compact} prefill={compact ? undefined : prefill} />
   );
 
   return (
@@ -429,7 +480,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
             <div className="home" key={'home-' + (currentId ?? 'new')}>
               <Orb size={112} />
               <h1>{greeting()} คุณ{firstName}</h1>
-              <p className="muted">ถามเรื่องงาน ข้อมูลบริษัท หรือแนบรูป/เอกสารให้ช่วยอ่าน</p>
+              <p className="muted">คุยได้ทุกเรื่อง ทั้งชีวิตประจำวัน เรื่องงาน ข้อมูลบริษัท หรือแนบรูป/เอกสารให้ช่วยอ่าน</p>
               {composer(false)}
               {popular.length > 0 && <p className="sugg-label">คนในบริษัทถามบ่อย</p>}
               <div className="suggestions">

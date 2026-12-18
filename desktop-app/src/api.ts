@@ -140,9 +140,9 @@ const VISION = /(gemma3|gemma4|qwen3\.5|qwen2\.5vl|llava|vision|-vl)/i;
 interface RawModel { id: string; name?: string; info?: { meta?: { description?: string; capabilities?: { vision?: boolean }; suggestion_prompts?: { content?: string }[] | null } } }
 
 export async function listModels(base: string, token: string): Promise<Model[]> {
-  const r = await call<{ data: RawModel[] }>(base, '/api/models', { token });
-  return r.data
-    .filter((m) => !HIDDEN.test(m.id))
+  const r = await call<{ data?: RawModel[] }>(base, '/api/models', { token });
+  return (r.data ?? [])
+    .filter((m) => m?.id && !HIDDEN.test(m.id))
     .map((m) => {
       if (OCR.test(m.id)) return { id: m.id, name: 'Typhoon OCR', desc: 'อ่านเอกสารสแกน', vision: true, kind: 'ocr' } as Model;
       const thai = /typhoon/i.test(m.id); // Typhoon 2.1 สร้างจาก gemma3 แต่อ่านรูปไม่ได้

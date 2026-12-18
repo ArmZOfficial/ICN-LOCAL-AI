@@ -67,7 +67,7 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
           <div className="server-box">
             <label htmlFor="srv">ที่อยู่เซิร์ฟเวอร์</label>
             <div className="row-gap">
-              <input id="srv" value={server} onChange={(e) => setServer(e.target.value)} placeholder="http://icn-ai.local:8080" />
+              <input id="srv" value={server} onChange={(e) => setServer(e.target.value)} placeholder="http://icn-ai.local" />
               <button className="btn-dark" onClick={saveServer}>บันทึก</button>
             </div>
           </div>
@@ -101,7 +101,7 @@ export function Login({ settings, onSettings, onLogin, theme, onTheme }: {
             <div><span className="ft orange"><Image size={17} /></span>อ่านรูป PDF<br />และไฟล์ได้</div>
           </div>
         </div>
-        <p className="muted small center">ยังไม่มีบัญชี? ติดต่อผู้ดูแลระบบเพื่อขอสิทธิ์ใช้งาน · เวอร์ชัน 0.1</p>
+        <p className="muted small center">ยังไม่มีบัญชี? ติดต่อผู้ดูแลระบบเพื่อขอสิทธิ์ใช้งาน · เวอร์ชัน 0.1.1</p>
         <div className="login-foot"><span>ใช้ภายใน</span><Wordmark /></div>
       </div>
     </div>

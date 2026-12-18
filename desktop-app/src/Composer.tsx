@@ -9,12 +9,12 @@ const readAsDataURL = (f: File) => new Promise<string>((ok, bad) => {
   const r = new FileReader(); r.onload = () => ok(r.result as string); r.onerror = bad; r.readAsDataURL(f);
 });
 
-export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp, busy, onSend, onStop, compact, prefill, hints = [] }: {
+export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp, busy, loadingModels, onSend, onStop, compact, prefill, hints = [] }: {
   models: Model[]; modelId: string; onModel: (id: string) => void;
   auto: boolean; onAuto: (v: boolean) => void;
   temp: boolean; onTemp: (v: boolean) => void;
-  busy: boolean; compact?: boolean; prefill?: { text: string; n: number };
-  onSend: (text: string, a: Attachments) => void; onStop: () => void;
+  busy: boolean; loadingModels?: boolean; compact?: boolean; prefill?: { text: string; n: number };
+  onSend: (text: string, a: Attachments) => Promise<boolean | void> | boolean | void; onStop: () => void;
   hints?: string[]; // คำถามที่คนในบริษัทถามบ่อย + ที่ตัวเองเคยถาม — ไว้เดาตอนพิมพ์
 }) {
   const [text, setText] = useState('');
@@ -26,6 +26,7 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
   const fileIn = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
   const cur = models.find((m) => m.id === modelId);
+  const autoCur = models.find((m) => /ICONNEX/i.test(m.name) || m.id === 'icn-assistant') ?? models[0];
   const [hi, setHi] = useState(-1);          // ตัวเลือกที่เลือกด้วยลูกศร
   const [hideGuess, setHideGuess] = useState(false);
   const guesses = useMemo(() => (hideGuess || text.includes('\n') ? [] : guess(text, hints)), [text, hints, hideGuess]);
@@ -55,10 +56,17 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
     }
   }
 
-  function send() {
+  async function send() {
     if (busy || (!text.trim() && !images.length && !files.length)) return;
-    onSend(text.trim(), { images, files });
+    const msg = text.trim();
+    const att: Attachments = { images, files };
     setText(''); setImages([]); setFiles([]);
+    const ok = await onSend(msg, att);
+    if (ok === false) {
+      setText((curText) => curText || msg);
+      setImages((curImg) => (curImg.length ? curImg : att.images));
+      setFiles((curFiles) => (curFiles.length ? curFiles : att.files));
+    }
   }
 
   function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
@@ -80,7 +88,7 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
       <div className="composer">
         {!compact && (
           <div className="ctx-row">
-            <span className="ctx-chip"><span className="ctx-ico"><Book size={12} /></span>คลังความรู้: ข้อมูลบริษัท</span>
+            <span className="ctx-chip"><span className="ctx-ico"><Book size={12} /></span>คุยได้ทุกเรื่อง · คลังความรู้: ข้อมูลบริษัท</span>
           </div>
         )}
         {(images.length > 0 || files.length > 0) && (
@@ -107,13 +115,13 @@ export function Composer({ models, modelId, onModel, auto, onAuto, temp, onTemp,
         )}
         <textarea id="ask" ref={ta} rows={1} value={text} onChange={(e) => { setText(e.target.value); setHideGuess(false); }} onKeyDown={onKey}
           onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files); } }}
-          placeholder={compact ? 'ถามต่อ...' : 'ถามอะไรก็ได้เกี่ยวกับบริษัท หรือแนบรูป/ไฟล์...'} />
+          placeholder={compact ? 'ถามต่อ...' : 'คุยเรื่องชีวิตประจำวัน เรื่องงาน ข้อมูลบริษัท หรือแนบรูป/ไฟล์...'} />
         <div className="tool-row">
           <input ref={fileIn} type="file" multiple hidden accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.md"
             onChange={(e) => { addFiles(e.target.files); e.target.value = ''; }} />
           <button className="icon-btn" aria-label="แนบไฟล์หรือรูป" onClick={() => fileIn.current?.click()}><Clip size={17} /></button>
           <button className={'model-chip' + (menu ? ' open' : '')} aria-haspopup="menu" aria-expanded={menu} onClick={() => setMenu((v) => !v)}>
-            <span className="model-ico"><Sparkle size={12} /></span>{auto ? 'อัตโนมัติ' : (cur?.name ?? 'เลือกผู้ช่วย')}<Chevron size={13} />
+            <span className="model-ico"><Sparkle size={12} /></span>{loadingModels && !models.length ? 'กำลังเชื่อมต่อ...' : auto ? (autoCur ? `อัตโนมัติ · ${autoCur.name}` : 'อัตโนมัติ') : (cur?.name ?? 'เลือกผู้ช่วย')}<Chevron size={13} />
           </button>
           <div className="grow" />
           {busy

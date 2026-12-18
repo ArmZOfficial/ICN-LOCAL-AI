@@ -20,14 +20,16 @@ export interface Chat { id: string; title: string; updated: number; temp?: boole
 
 const K = { settings: 'icn.settings', session: 'icn.session', chats: 'icn.chats' };
 
-// แอปบนคอม: ต่อไปที่เซิร์ฟเวอร์ · เวอร์ชันเว็บ (และตอนพัฒนา): '' = เซิร์ฟเวอร์เดียวกับหน้าเว็บ
+// แอปบนคอม: ต่อไปที่เซิร์ฟเวอร์ (พอร์ต 80 ผ่าน Caddy เร็วกว่าต่อ :8080 ตรง) · เวอร์ชันเว็บ: '' = เซิร์ฟเวอร์เดียวกับหน้าเว็บ
 const IS_APP = '__TAURI_INTERNALS__' in window;
-const DEFAULT_SERVER = IS_APP ? 'http://icn-ai.local:8080' : '';
+const DEFAULT_SERVER = IS_APP ? 'http://icn-ai.local' : '';
 
 export function loadSettings(): Settings {
   let s: Settings;
   try { s = { server: DEFAULT_SERVER, domain: 'icn.local', ...JSON.parse(localStorage.getItem(K.settings) || '{}') }; }
   catch { s = { server: DEFAULT_SERVER, domain: 'icn.local' }; }
+  // อัปเกรดค่าเริ่มต้นเก่า (:8080 ช้ากว่าบน LAN เพราะไม่มี IPv6) → พอร์ต 80 อัตโนมัติ
+  if (IS_APP && s.server === 'http://icn-ai.local:8080') s.server = DEFAULT_SERVER;
   return IS_APP ? s : { ...s, server: '' };
 }
 export function saveSettings(s: Settings) { localStorage.setItem(K.settings, JSON.stringify(s)); }
