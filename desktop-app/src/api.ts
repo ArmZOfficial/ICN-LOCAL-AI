@@ -173,6 +173,35 @@ export async function streamChat(
   body: { model: string; messages: ApiMessage[]; files?: { type: 'file'; id: string }[]; params?: Record<string, number | string> },
   h: StreamHandlers, signal?: AbortSignal,
 ): Promise<void> {
+  // เซิร์ฟเวอร์ค้าง (RAM เต็ม) = ไม่มีข้อมูลมาเลย: ตัดทิ้งหลัง 2 นาทีเงียบ แทนการหมุนรอไม่จบ
+  const own = new AbortController();
+  let stalled = false;
+  const onAbort = () => own.abort();
+  signal?.addEventListener('abort', onAbort);
+  let timer = 0;
+  const kick = () => { clearTimeout(timer); timer = window.setTimeout(() => { stalled = true; own.abort(); }, STALL_MS); };
+  kick();
+  if (signal?.aborted) own.abort();
+  const stallErr = () => new ApiError('เซิร์ฟเวอร์ไม่ตอบนานเกินไป (อาจมีคนใช้งานหนักอยู่) ลองส่งใหม่อีกครั้ง');
+  try {
+    await readStream(base, token, body, h, own.signal, kick);
+    if (stalled) throw stallErr(); // ตัดตอนกำลังเชื่อมต่อ: readStream คืนค่าเงียบๆ
+  } catch (e) {
+    if (stalled) throw stallErr();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+const STALL_MS = 120_000;
+
+async function readStream(
+  base: string, token: string,
+  body: Parameters<typeof streamChat>[2],
+  h: StreamHandlers, signal: AbortSignal, kick: () => void,
+): Promise<void> {
   let res: Response;
   try {
     res = await authed(base, '/api/chat/completions', {
@@ -192,6 +221,7 @@ export async function streamChat(
   for (;;) {
     const { value, done } = await reader.read();
     if (done) break;
+    kick();
     buf += dec.decode(value, { stream: true });
     let i: number;
     while ((i = buf.indexOf('\n')) >= 0) {
