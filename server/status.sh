@@ -26,7 +26,7 @@ PAGES_FREE=$(vm_stat | awk '/Pages free/ {gsub(/\./,"",$3); print $3}')
 PAGE_SIZE=$(sysctl -n hw.pagesize)
 SWAP=$(sysctl -n vm.swapusage | awk '{print $6}')
 echo "  RAM ว่าง     : $(( PAGES_FREE * PAGE_SIZE / 1024 / 1024 )) MB   swap ที่ใช้: $SWAP"
-echo "  ไฟดับแล้วเปิดเอง: $(pmset -g | awk '/autorestart/ {print ($2==1?"เปิด":"ปิด")}')   sleep: $(pmset -g | awk '$1=="sleep" {print ($2==0?"ปิด":$2" นาที")}')"
+echo "  ไฟดับแล้วเปิดเอง: $(pmset -g | awk '$1=="autorestart" {print ($2==1?"เปิด":"ปิด")}')   sleep: $(pmset -g | awk '$1=="sleep" {print ($2==0?"ปิด":$2" นาที")}')"
 
 echo
 echo "== บริการ"
