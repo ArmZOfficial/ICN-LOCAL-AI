@@ -41,6 +41,10 @@ const SUGGESTIONS = [
 ];
 const HISTORY_LIMIT = 10; // ส่งประวัติย้อนหลังไม่เกิน 10 ข้อความ (เครื่อง RAM 8 GB)
 const IMAGE_PROMPT = 'อธิบายทุกอย่างที่เห็นในรูปนี้อย่างละเอียด รวมถึงข้อความ ตัวเลข ตาราง และโลโก้ ให้ครบถ้วนและตรงตามรูป';
+// โมเดล 4B เห็นคำสั่งไทยรอบคำถาม (system prompt + RAG template) แล้วตอบไทย แม้ผู้ใช้พิมพ์แค่ "hello"
+// จึงกำกับภาษาไว้ท้ายคำถามที่ส่ง (ไม่โชว์ในแชต) ยกเว้นสั่งแปล ให้ตอบเป็นภาษาปลายทางเอง
+const isEnglish = (t = '') => /[A-Za-z]/.test(t) && !/[\u0E00-\u0E7F]/.test(t) && !/translat|\bthai\b/i.test(t);
+const EN_HINT = '\n\n(The user wrote in English. Reply in English, unless they ask you to translate into another language.)';
 
 /** ตัวอักษรแรกของชื่อ (ไม่ตัดสระ/วรรณยุกต์ไทยครึ่งตัว) */
 function initial(name: string) {
@@ -301,6 +305,7 @@ function Workspace({ settings, user, onLogout, theme, onTheme }: {
         images = [];
       }
       if (willPre) step(finalStep);
+      if (isEnglish(last.text)) question += EN_HINT;
 
       const history: ApiMessage[] = convo.slice(-HISTORY_LIMIT, -1).filter((m) => m.text && !m.error)
         .map((m) => ({ role: m.role, content: m.text }));
